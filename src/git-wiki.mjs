@@ -644,6 +644,9 @@ export class GitWiki {
         updated_at: p.created_at,
         revision_id: p.revision_id,
         rendered_revision: p.number,
+        body_chars: p.body.length,
+        related: p.related || [],
+        links: [...(this.linkCache.get(p.blob) || references(p.body))],
         commit: p.commit,
         url: p.url,
       };
