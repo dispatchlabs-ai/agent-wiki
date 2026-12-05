@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-05
+
+### Security
+
+- Intersect remote OAuth scopes and live token authorization with the human principal's current space role so readers cannot escalate via an editor `WIKI_OAUTH_DEFAULT_AGENT` and revoking or downgrading a user's wiki access immediately takes effect on existing OAuth connections and refresh tokens.
+- Require at least a `reader` role for `/agents/` and `/api/agents`.
+- Block `..` path traversal on `/api/evidence/v1/*` and `EvidenceClient.response`.
+- Rate-limit `/auth/login`, evict oldest entries instead of global table-cap DoS in `login_limits`, `logins`, and `remote_clients`, and queue concurrent `scrypt` verifications.
+- Update production dependencies (`dompurify` 3.5.1, `cross-spawn` 7.1.2, MCP SDK 2.4.0, `hono` 4.13.18) with zero high/critical audit findings.
+
+### Added
+
+- Employee offboarding (`POST /api/access/principals`), group-based space roles (`POST /api/access/groups`), and manager-wide remote MCP connection revocation (`POST /api/access/connections`) in `/access/`.
+- OIDC email storage and display, optional `WIKI_OIDC_ALLOWED_DOMAINS` / `WIKI_OIDC_READER_ENROLLMENT`, human-readable TOTP labels, and configurable branding (`WIKI_TITLE`, `WIKI_SUBTITLE`).
+- Search v5 (`porter unicode61` stemming, article-level cross-section `articles_fts`, natural-language `OR` fallback, recency sorting and date filters).
+- MCP `wiki.catalog`, `wiki.topics`, `wiki.questions`, and `resources/read` support for oversized (`> 1 MiB`) API payloads.
+- Browser editor upgrades: topic autocomplete, `related`/`aliases`/`questions`, article deletion with link repair, historical revision restore, `POST /api/article-media` upload, and human-readable principal names in history.
+
+### Fixed
+
+- Wikilinks with `#section` anchors now render `/wiki/<id>/#section`.
+- Incremental first-parent `git log` refresh, resilient per-article Git warnings in `/api/articles/health.json`, cached static assets with ETag/`304`, cached article-media hash verification, non-`127.0.0.1` MCP loopback binding, `500` error logging on authenticated routes, and graceful `SIGTERM`/`SIGINT` shutdown.
+
 ## [0.11.1] - 2026-11-15
 
 ### Fixed
