@@ -86,24 +86,23 @@ export async function registerTools(context, writable, config = {}) {
 }
 if (typeof document !== "undefined") {
   if (window.top === window.self)
-    if (window.top === window.self)
-      request("/api/articles/authoring.json")
-        .then(async (config) => {
-          const controller = await registerTools(
-            document.modelContext || navigator.modelContext,
-            config.write,
-            config,
-          );
-          document.documentElement.dataset.webmcp = controller
-            ? "ready"
-            : "unavailable";
-          window.addEventListener("pagehide", () => controller?.abort(), {
-            once: true,
-          });
-        })
-        .catch(() => {
-          document.documentElement.dataset.webmcp = "unavailable";
+    request("/api/articles/authoring.json")
+      .then(async (config) => {
+        const controller = await registerTools(
+          document.modelContext || navigator.modelContext,
+          config.write,
+          config,
+        );
+        document.documentElement.dataset.webmcp = controller
+          ? "ready"
+          : "unavailable";
+        window.addEventListener("pagehide", () => controller?.abort(), {
+          once: true,
         });
+      })
+      .catch(() => {
+        document.documentElement.dataset.webmcp = "unavailable";
+      });
   const searchForm = document.querySelector("[data-live-search]");
   if (searchForm) {
     let pending, controller;
@@ -283,8 +282,30 @@ if (typeof document !== "undefined") {
       conflictPanel = document.querySelector("#editor-conflict"),
       useReviewed = document.querySelector("#use-reviewed");
     const fields = ["title", "description", "topic", "body", "summary"];
-    const draftValues = () =>
-      Object.fromEntries(fields.map((key) => [key, form.elements[key].value]));
+    const parseCSV = (value) =>
+      String(value || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const parseLines = (value) =>
+      String(value || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const draftValues = () => ({
+      ...Object.fromEntries(
+        fields.map((key) => [key, form.elements[key].value]),
+      ),
+      ...(form.elements.related
+        ? { related: parseCSV(form.elements.related.value) }
+        : {}),
+      ...(form.elements.aliases
+        ? { aliases: parseCSV(form.elements.aliases.value) }
+        : {}),
+      ...(form.elements.questions
+        ? { questions: parseLines(form.elements.questions.value) }
+        : {}),
+    });
     let current,
       pending,
       reviewed,
@@ -393,6 +414,12 @@ if (typeof document !== "undefined") {
             form.elements[field].disabled = false;
             if (field !== "summary") form.elements[field].value = page[field];
           }
+          if (form.elements.related)
+            form.elements.related.value = (page.related || []).join(", ");
+          if (form.elements.aliases)
+            form.elements.aliases.value = (page.aliases || []).join(", ");
+          if (form.elements.questions)
+            form.elements.questions.value = (page.questions || []).join("\n");
           ready();
           status.textContent = "Ready to edit.";
         })
@@ -530,6 +557,134 @@ if (typeof document !== "undefined") {
       } finally {
         saving = false;
         ready();
+      }
+    });
+    const mediaInput = document.querySelector("#media-upload");
+    if (mediaInput) {
+      const mediaStatus = document.querySelector("#media-status");
+      mediaInput.addEventListener("change", async () => {
+        const file = mediaInput.files?.[0];
+        if (!file) return;
+        mediaStatus.textContent = `Uploading ${file.name}…`;
+        try {
+          let csrf;
+          try {
+            csrf = (await request("/api/me")).csrf;
+          } catch (error) {
+            if (error.status !== 404) throw error;
+          }
+          const response = await fetch("/api/article-media", {
+            method: "POST",
+            headers: {
+              "Content-Type": file.type || "application/octet-stream",
+              "X-Wiki-Write": "1",
+              "X-File-Name": encodeURIComponent(file.name),
+              ...(csrf ? { "X-Wiki-CSRF": csrf } : {}),
+            },
+            body: file,
+          });
+          const uploaded = await response.json();
+          if (!response.ok) throw new Error(uploaded.error || "Upload failed");
+          const isPdf = uploaded.asset.endsWith(".pdf");
+          const snippet = isPdf
+            ? `\n[${file.name}](${uploaded.url})\n`
+            : `\n![${file.name.replace(/\.[^.]+$/, "")}](${uploaded.url})\n`;
+          const textarea = form.elements.body;
+          const pos = textarea.selectionStart ?? textarea.value.length;
+          textarea.value =
+            textarea.value.slice(0, pos) + snippet + textarea.value.slice(pos);
+          dirty = true;
+          mediaStatus.textContent = `Uploaded ${uploaded.url} and inserted into Markdown.`;
+          if (panes.dataset.mode !== "write") preview();
+        } catch (error) {
+          mediaStatus.textContent = error.message;
+        } finally {
+          mediaInput.value = "";
+        }
+      });
+    }
+    const deleteButton = document.querySelector("#delete-article");
+    if (deleteButton) {
+      deleteButton.addEventListener("click", async () => {
+        if (!current?.id || saving) return;
+        const summary =
+          document.querySelector("#delete-summary")?.value.trim() || "";
+        const replaceWith =
+          document.querySelector("#delete-replace-with")?.value.trim() || "";
+        if (!summary) {
+          status.textContent = "Enter a deletion summary before deleting.";
+          document.querySelector("#delete-summary")?.focus();
+          return;
+        }
+        if (
+          !confirm(
+            `Delete "${current.title}"? Incoming links will be repaired in the same commit and Git history will remain readable.`,
+          )
+        )
+          return;
+        saving = true;
+        ready();
+        try {
+          await request("/api/articles/deletions", {
+            operation_id: crypto.randomUUID(),
+            id: current.id,
+            expected_revision_id: current.revision_id,
+            summary,
+            ...(replaceWith ? { replace_with: replaceWith } : {}),
+          });
+          dirty = false;
+          location.assign(replaceWith ? `/wiki/${replaceWith}/` : "/wiki/");
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          saving = false;
+          ready();
+        }
+      });
+    }
+  }
+  const restoreButton = document.querySelector("#restore-revision");
+  if (restoreButton) {
+    restoreButton.addEventListener("click", async () => {
+      const id = restoreButton.dataset.articleId;
+      const rev = Number(restoreButton.dataset.revision);
+      const restoreStatus = document.querySelector("#restore-status");
+      if (
+        !confirm(
+          `Restore revision ${rev} as the current version of this article?`,
+        )
+      )
+        return;
+      restoreButton.disabled = true;
+      restoreStatus.textContent = `Restoring revision ${rev}…`;
+      try {
+        const [target, latest] = await Promise.all([
+          request(`/api/articles/${encodeURIComponent(id)}/${rev}.json`),
+          request(`/api/articles/${encodeURIComponent(id)}/current.json`).catch(
+            (e) => (e.status === 404 ? null : Promise.reject(e)),
+          ),
+        ]);
+        await request("/api/articles/edits", {
+          operation_id: crypto.randomUUID(),
+          updates: [
+            {
+              id,
+              expected_revision_id: latest?.revision_id ?? null,
+              title: target.title,
+              description: target.description,
+              topic: target.topic,
+              body: target.body,
+              related: target.related || [],
+              questions: target.questions || [],
+              ...(target.aliases?.length ? { aliases: target.aliases } : {}),
+              summary: `Restored revision ${rev}`,
+            },
+          ],
+        });
+        location.assign(`/wiki/${encodeURIComponent(id)}/`);
+      } catch (error) {
+        restoreStatus.textContent = error.message;
+        restoreButton.disabled = false;
       }
     });
   }

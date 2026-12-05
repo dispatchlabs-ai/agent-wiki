@@ -178,6 +178,7 @@ export class AgentAuth {
         "/api/articles/edits",
         "/api/articles/patches",
         "/api/articles/deletions",
+        "/api/article-media",
       ].includes(path)
     )
       return "write";

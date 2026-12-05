@@ -144,7 +144,21 @@ export function repairArticleLinks(body, targets) {
   const retarget = (node, id) => {
     const [start, end] = bounds(node);
     const source = body.slice(start, end);
-    const at = source.lastIndexOf(node.url);
+    // Search after the label/identifier boundary so matching text in a link
+    // label or trailing title is never overwritten.
+    const prefix =
+      node.type === "link"
+        ? source.indexOf("](") + 2
+        : node.type === "definition"
+          ? source.indexOf("]:") + 2
+          : 0;
+    const at = prefix >= 2 ? source.indexOf(node.url, prefix) : -1;
+    if (at < 0)
+      throw new WikiError(
+        "LINK_REPAIR_FAILED",
+        `Could not locate link destination ${node.url} in source`,
+        409,
+      );
     changes.push({
       start: start + at,
       end: start + at + node.url.length,
@@ -239,6 +253,7 @@ export function articleEditDraft(input) {
           "topic",
           "related",
           "questions",
+          "aliases",
         ]),
         edits: input?.edits ?? [],
       },

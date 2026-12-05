@@ -248,6 +248,8 @@ function rangeFor(header, size) {
 }
 
 export class ArticleMediaStore {
+  #verified = new Map();
+
   constructor(root) {
     this.root = root ? path.resolve(root) : null;
   }
@@ -278,16 +280,22 @@ export class ArticleMediaStore {
       try {
         const stat = await handle.stat();
         if (!stat.isFile() || stat.size !== manifest.size) throw notFound();
-        const digest = createHash("sha256");
-        await pipeline(
-          handle.createReadStream({
-            autoClose: false,
-            start: 0,
-            end: stat.size - 1,
-          }),
-          digest,
-        );
-        if (digest.digest("hex") !== hash) throw notFound();
+        const cacheKey = `${asset}:${stat.size}:${stat.mtimeMs}:${stat.ino}`;
+        if (!this.#verified.has(cacheKey)) {
+          const digest = createHash("sha256");
+          await pipeline(
+            handle.createReadStream({
+              autoClose: false,
+              start: 0,
+              end: stat.size - 1,
+            }),
+            digest,
+          );
+          if (digest.digest("hex") !== hash) throw notFound();
+          if (this.#verified.size >= 512)
+            this.#verified.delete(this.#verified.keys().next().value);
+          this.#verified.set(cacheKey, true);
+        }
         const range = rangeFor(rangeHeader, stat.size);
         if (!range)
           return {

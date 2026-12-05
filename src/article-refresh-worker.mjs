@@ -49,7 +49,7 @@ parentPort.on("message", async (message) => {
     const stats = index.sync(wiki);
     // Each side owns immutable, allowlisted attribution projections. Refresh
     // replaces the article/index snapshot, never either side's history cache.
-    const { attributions, ...snapshot } = wiki;
+    const { attributions, revisionCache, ...snapshot } = wiki;
     reply({
       snapshot: changed || wiki.head !== head ? snapshot : null,
       stats,

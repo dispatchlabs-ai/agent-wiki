@@ -38,7 +38,7 @@ export function agentsPage(agents, actor, origin, toolNames) {
       control.role(actor.id) && entries.some((a) => a.manage)
         ? control
             .access()
-            .filter((p) => p.kind === "human")
+            .filter((p) => p.kind === "human" && p.active)
             .map((p) => ({
               id: p.id,
               name: p.name,

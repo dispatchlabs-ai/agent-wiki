@@ -15,6 +15,7 @@ export async function createOIDC({
   clientId,
   clientSecret,
   hd,
+  allowedDomains = [],
   origin,
   development = false,
   label = issuer === GOOGLE_ISSUER
@@ -59,26 +60,48 @@ export async function createOIDC({
       const claims = tokens.claims();
       if (!claims?.sub || claims.iss !== issuer)
         throw Error("Invalid identity");
+      let profile = {};
+      if (tokens.access_token && config.serverMetadata().userinfo_endpoint) {
+        try {
+          profile = await oidc.fetchUserInfo(
+            config,
+            tokens.access_token,
+            claims.sub,
+          );
+        } catch (error) {
+          if (!claims.name && !claims.email) throw error;
+        }
+      }
+      const rawEmail =
+        typeof claims.email === "string" && claims.email
+          ? claims.email
+          : typeof profile.email === "string" && profile.email
+            ? profile.email
+            : null;
+      const emailVerified =
+        claims.email_verified === true ||
+        (claims.email_verified === undefined &&
+          profile.email_verified === true);
       if (
         hd &&
-        (typeof claims.email !== "string" ||
-          !claims.email ||
-          claims.email_verified !== true ||
-          claims.hd !== hd)
+        (!rawEmail || claims.email_verified !== true || claims.hd !== hd)
       )
         throw Error("Invalid workspace identity");
-      const profile = await oidc.fetchUserInfo(
-        config,
-        tokens.access_token,
-        claims.sub,
-      );
+      if (allowedDomains.length) {
+        const domain = rawEmail?.toLowerCase().split("@")[1];
+        if (!rawEmail || !emailVerified || !allowedDomains.includes(domain))
+          throw Error("Invalid organization domain");
+      }
       return {
         issuer,
         subject: claims.sub,
+        email: rawEmail ? rawEmail.trim().toLowerCase() : null,
         name:
           profile.name ||
           profile.preferred_username ||
           claims.name ||
+          claims.preferred_username ||
+          rawEmail ||
           "Wiki reader",
       };
     },
@@ -128,7 +151,9 @@ export function oidcSettings(env) {
   if (
     env.WIKI_OIDC_ISSUER ||
     env.WIKI_OIDC_CLIENT_ID ||
-    env.WIKI_OIDC_CLIENT_SECRET
+    env.WIKI_OIDC_CLIENT_SECRET ||
+    env.WIKI_OIDC_ALLOWED_DOMAINS ||
+    env.WIKI_OIDC_READER_ENROLLMENT
   ) {
     if (
       !env.WIKI_OIDC_ISSUER ||
@@ -136,10 +161,28 @@ export function oidcSettings(env) {
       !env.WIKI_OIDC_CLIENT_SECRET
     )
       throw Error("Complete OIDC configuration is required");
+    const oidcEnroll = env.WIKI_OIDC_READER_ENROLLMENT;
+    if (oidcEnroll !== undefined && !["0", "1"].includes(oidcEnroll))
+      throw Error("OIDC reader enrollment must be 0 or 1");
+    const allowedDomains = (env.WIKI_OIDC_ALLOWED_DOMAINS || "")
+      .split(",")
+      .map((d) => d.trim().toLowerCase())
+      .filter(Boolean);
+    for (const domain of allowedDomains)
+      if (
+        !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(
+          domain,
+        )
+      )
+        throw Error("OIDC allowed domains must be lowercase DNS names");
+    if (oidcEnroll === "1" && !allowedDomains.length)
+      throw Error("OIDC reader enrollment requires WIKI_OIDC_ALLOWED_DOMAINS");
     return {
       issuer: env.WIKI_OIDC_ISSUER,
       clientId: env.WIKI_OIDC_CLIENT_ID,
       clientSecret: env.WIKI_OIDC_CLIENT_SECRET,
+      ...(allowedDomains.length ? { allowedDomains } : {}),
+      ...(oidcEnroll === "1" ? { enrollReader: true } : {}),
     };
   }
   return null;

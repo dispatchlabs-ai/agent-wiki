@@ -6,6 +6,13 @@ const routes = {
   "wiki.search": ["get", "/api/articles/search", "search"],
   "wiki.read": ["get", "/api/articles/{id}/{revision}.json", "read"],
   "wiki.history": ["get", "/api/articles/{id}/history.json", "history"],
+  "wiki.catalog": ["get", "/api/articles/list.json", "catalog"],
+  "wiki.topics": ["get", "/api/articles/topics.json", "call wiki.topics"],
+  "wiki.questions": [
+    "get",
+    "/api/articles/questions.json",
+    "call wiki.questions",
+  ],
   "wiki.save": ["post", "/api/articles/edits", "create, edit, save"],
   "wiki.edit": ["post", "/api/articles/patches", "patch"],
   "wiki.delete": ["post", "/api/articles/deletions", "delete"],

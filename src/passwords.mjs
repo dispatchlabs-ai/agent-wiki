@@ -5,19 +5,43 @@ import { WikiError } from "./errors.mjs";
 const derive = promisify(scrypt);
 const parameters = { N: 131072, r: 8, p: 1, maxmem: 192 * 1024 * 1024 };
 let running = 0;
-async function key(password, salt) {
-  if (running >= 2)
-    throw new WikiError(
-      "AUTH_BUSY",
-      "Sign-in is busy. Try again shortly.",
-      429,
-    );
-  running++;
-  try {
-    return await derive(password, salt, 64, parameters);
-  } finally {
-    running--;
+const waiting = [];
+function pump() {
+  while (running < 2 && waiting.length) {
+    const next = waiting.shift();
+    clearTimeout(next.timer);
+    running++;
+    derive(next.password, next.salt, 64, parameters)
+      .then(next.resolve, next.reject)
+      .finally(() => {
+        running--;
+        pump();
+      });
   }
+}
+function key(password, salt) {
+  if (waiting.length >= 64)
+    return Promise.reject(
+      new WikiError("AUTH_BUSY", "Sign-in is busy. Try again shortly.", 429),
+    );
+  return new Promise((resolve, reject) => {
+    const entry = { password, salt, resolve, reject, timer: null };
+    entry.timer = setTimeout(() => {
+      const index = waiting.indexOf(entry);
+      if (index !== -1) {
+        waiting.splice(index, 1);
+        reject(
+          new WikiError(
+            "AUTH_BUSY",
+            "Sign-in is busy. Try again shortly.",
+            429,
+          ),
+        );
+      }
+    }, 10000);
+    waiting.push(entry);
+    pump();
+  });
 }
 export function validatePassword(password) {
   if (

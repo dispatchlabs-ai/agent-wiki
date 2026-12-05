@@ -37,13 +37,20 @@ export function wikiLinks() {
         const chunks = [];
         let end = 0;
         for (const m of c.value.matchAll(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g)) {
+          const target = m[1];
+          const split = target.search(/[?#]/);
+          const id = (split === -1 ? target : target.slice(0, split)).replace(
+            /\/+$/,
+            "",
+          );
+          const suffix = split === -1 ? "" : target.slice(split);
           chunks.push(
             { type: "text", value: c.value.slice(end, m.index) },
             {
               type: "link",
-              url: "/wiki/" + m[1] + "/",
+              url: `/wiki/${id}/${suffix}`,
               children: [
-                { type: "text", value: m[2] || m[1].replaceAll("-", " ") },
+                { type: "text", value: m[2] || id.replaceAll("-", " ") },
               ],
             },
           );

@@ -8,7 +8,7 @@ export function accessDirectory(agents, actor) {
   const people = new Map();
   for (const p of agents.db
     .prepare(
-      "SELECT p.id,p.name,p.active,i.issuer,i.subject,l.email FROM principals p LEFT JOIN identities i ON i.principal=p.id LEFT JOIN local_accounts l ON l.principal=p.id WHERE p.kind='human' ORDER BY p.name,i.issuer,i.subject",
+      "SELECT p.id,p.name,p.active,i.issuer,i.subject,COALESCE(l.email,i.email) AS email FROM principals p LEFT JOIN identities i ON i.principal=p.id LEFT JOIN local_accounts l ON l.principal=p.id WHERE p.kind='human' ORDER BY p.name,i.issuer,i.subject",
     )
     .all()) {
     if (!people.has(p.id))
@@ -62,7 +62,24 @@ export function accessDirectory(agents, actor) {
       // Preserve agent ownership/sharing authority, even for a wiki manager.
       manage: !!a.definition && agents.allowed(actor, a.id, "manage-access"),
     }));
-  return { principals: control.access(), agents: directory };
+  const connections = agents.db
+    .prepare(
+      `SELECT g.id, g.principal, hp.name AS person_name, g.agent, ap.name AS agent_name, c.name AS client, g.scope, g.expires
+       FROM remote_grants g
+       JOIN principals hp ON hp.id=g.principal
+       JOIN principals ap ON ap.id=g.agent
+       JOIN remote_clients c ON c.id=g.client
+       WHERE g.active=1 AND (g.expires=0 OR g.expires>?)
+       ORDER BY hp.name, ap.name, g.id`,
+    )
+    .all(agents.now())
+    .map((c) => ({ ...c, scope: JSON.parse(c.scope) }));
+  return {
+    principals: control.access(),
+    agents: directory,
+    groups: control.groups(),
+    connections,
+  };
 }
 
 export function accessPage(

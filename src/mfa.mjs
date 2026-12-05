@@ -269,10 +269,18 @@ export class Mfa {
       decipher.final(),
     ]).toString("utf8");
   }
+  totpLabel(principal) {
+    const row = this.db
+      .prepare(
+        "SELECT COALESCE(l.email, i.email, p.name) AS label FROM principals p LEFT JOIN local_accounts l ON l.principal=p.id LEFT JOIN identities i ON i.principal=p.id WHERE p.id=? LIMIT 1",
+      )
+      .get(principal);
+    return row?.label || principal;
+  }
   totp(principal, secretValue) {
     return new OTPAuth.TOTP({
       issuer: "Agent Wiki (" + this.rpID + ")",
-      label: principal,
+      label: this.totpLabel(principal),
       algorithm: "SHA1",
       digits: 6,
       period: 30,

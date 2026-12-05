@@ -10,6 +10,7 @@
  * @property {string} summary
  * @property {string[]} [related]
  * @property {string[]} [questions]
+ * @property {string[]} [aliases]
  * @property {{conversation:string,event:string,quote:string}[]} [evidence]
  * @property {object[]} [edits] Targeted changes applied to the current body.
  * @property {boolean} [delete] Removes the article and repairs links to it.
@@ -44,6 +45,7 @@ export const editSchema = {
           summary: { type: "string", maxLength: 1000 },
           related: { type: "array", items: id },
           questions: { type: "array", items: { type: "string" } },
+          aliases: { type: "array", items: { type: "string", maxLength: 200 } },
           evidence: {
             type: "array",
             maxItems: 20,
@@ -110,6 +112,7 @@ export const articleEditSchema = {
     topic: editSchema.properties.updates.items.properties.topic,
     related: editSchema.properties.updates.items.properties.related,
     questions: editSchema.properties.updates.items.properties.questions,
+    aliases: editSchema.properties.updates.items.properties.aliases,
   },
   required: ["operation_id", "id", "summary"],
   additionalProperties: false,

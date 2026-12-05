@@ -101,15 +101,20 @@ function comparisonForm(id, history, from, to) {
 function latestKnown(wiki, id) {
   return wiki.current(id) || wiki.revision(id, wiki.fileInfo.get(id)?.number);
 }
-function changer(attribution) {
+function changer(attribution, resolveName = null) {
   const { kind, actor, authority } = attribution;
+  const label = (id) => {
+    if (!id) return "not recorded";
+    const name = resolveName?.(id);
+    return name ? `${e(name)} (${e(id.slice(0, 8))})` : e(id);
+  };
   if (kind === "operator") return "Operator · no authenticated actor recorded";
   if (kind === "unknown")
     return "Unknown · no authenticated attribution recorded";
-  if (kind === "human") return `Person · ${e(actor)}`;
-  return `Agent · ${e(actor)}<br><span class="meta">${authority.mode === "delegated" ? `Delegated by · ${e(authority.subject)}` : "Independent authority"}<br>Initiator · ${authority.initiator ? e(authority.initiator) : "not recorded"}</span>`;
+  if (kind === "human") return `Person · ${label(actor)}`;
+  return `Agent · ${label(actor)}<br><span class="meta">${authority.mode === "delegated" ? `Delegated by · ${label(authority.subject)}` : "Independent authority"}<br>Initiator · ${authority.initiator ? label(authority.initiator) : "not recorded"}</span>`;
 }
-export function historyView(wiki, id, history) {
+export function historyView(wiki, id, history, resolveName = null) {
   const p = latestKnown(wiki, id);
   if (!p) return null;
   const from = Math.max(1, p.number - 1);
@@ -120,11 +125,11 @@ export function historyView(wiki, id, history) {
       .reverse()
       .map(
         (h) =>
-          `<tr${h.number === p.number ? ' class="latest"' : ""}><td data-label="Revision">${h.number}</td><td data-label="What changed">${e(h.summary)}</td><td data-label="Changed by">${changer(h.attribution)}</td><td data-label="Date">${date(h.created_at)}</td><td data-label="Actions"><div class="actions">${link(h.url, "View")}${link(queryLink(`/wiki/${id}/compare/`, { from: Math.max(1, h.number - 1), to: h.number }), "Compare")}</div></td></tr>`,
+          `<tr${h.number === p.number ? ' class="latest"' : ""}><td data-label="Revision">${h.number}</td><td data-label="What changed">${e(h.summary)}</td><td data-label="Changed by">${changer(h.attribution, resolveName)}</td><td data-label="Date">${date(h.created_at)}</td><td data-label="Actions"><div class="actions">${link(h.url, "View")}${link(queryLink(`/wiki/${id}/compare/`, { from: Math.max(1, h.number - 1), to: h.number }), "Compare")}</div></td></tr>`,
       )
       .join(
         "",
-      )}</tbody></table></div><aside class="sidebar"><h2>About this history</h2><p>Each revision is preserved in Git. Changers are recorded principal IDs, not the configured Git author. Older changes may have no authenticated attribution. Compare two revisions to see the recorded changes.</p>${link(p.url, "Current article")}</aside></div>`,
+      )}</tbody></table></div><aside class="sidebar"><h2>About this history</h2><p>Each revision is preserved in Git. Changers are authenticated principals resolved from recorded edit receipts, not the configured Git author. Older changes may have no authenticated attribution. Compare two revisions to see the recorded changes.</p>${link(p.url, "Current article")}</aside></div>`,
     { active: "Articles" },
   );
 }
@@ -261,7 +266,11 @@ export function sourcesView(wiki, id, params) {
     { active: "Articles" },
   );
 }
-export function editorView(p, write) {
+export function editorView(
+  p,
+  write,
+  { topics: availableTopics = [], mediaUpload = false } = {},
+) {
   const creating = !p,
     url = p?.url || "/wiki/";
   if (!write)
@@ -270,9 +279,18 @@ export function editorView(p, write) {
       `<h1>This wiki is read-only</h1><p>${link(url, creating ? "Browse articles" : "Return to article")}</p>`,
       { active: "Articles" },
     );
+  const topicList = availableTopics.length
+    ? `<datalist id="wiki-topics">${availableTopics.map((t) => `<option value="${e(t)}"></option>`).join("")}</datalist>`
+    : "";
+  const mediaSection = mediaUpload
+    ? `<div class="editor-media"><label>Attach image or PDF<input type="file" id="media-upload" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf"></label><p class="muted" role="status" id="media-status"></p></div>`
+    : "";
+  const deleteSection = creating
+    ? ""
+    : `<details class="editor-danger"><summary>Delete article</summary><p class="muted">Deleting removes this article and repairs incoming links in the same commit. Git retains its revision history.</p><label>Redirect incoming links to (optional article ID)<input type="text" id="delete-replace-with" maxlength="100" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="Leave blank to turn links into plain text"></label><label>Deletion summary<input type="text" id="delete-summary" maxlength="1000" placeholder="Why this article is being retired"></label><button type="button" id="delete-article" class="button secondary">Delete article</button></details>`;
   return shell(
     creating ? "Create article" : `Edit ${p.title}`,
-    `<p class="breadcrumb">${link("/wiki/", "Articles")} / ${creating ? "Create" : `${link(p.url, p.title)} / Edit`}</p><h1>${creating ? "Create article" : "Edit article"}</h1><p class="meta" id="editing-revision">${creating ? "New article" : `Editing revision ${p.number}`}</p><form id="editor" data-id="${p?.id || ""}">${creating ? `<label>Article ID<input name="id" required maxlength="100" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" aria-describedby="article-id-help"></label><p class="muted" id="article-id-help">Use lowercase letters, numbers and single hyphens. This becomes the article’s address.</p>` : ""}<label>Title<input name="title" required maxlength="200"></label><label>Description<input name="description" required maxlength="600"></label><label>Topic<input name="topic" required maxlength="100"></label><div class="tabs" role="tablist" aria-label="Editor view"><button type="button" role="tab" aria-selected="true" data-editor-mode="write">Write</button><button type="button" role="tab" aria-selected="false" data-editor-mode="preview">Preview</button><button type="button" role="tab" aria-selected="false" class="split-control" data-editor-mode="split">Split</button></div><div class="editor-panes" data-mode="write"><div class="write-pane"><label>Markdown<textarea name="body" required maxlength="100000" rows="24"></textarea></label></div><div class="preview-pane"><h2 id="preview-title"></h2><p id="preview-description" class="muted"></p><article id="preview-body" class="typeset typeset-docs"></article><p id="preview-status" aria-live="polite"></p></div></div><label>Change summary<input name="summary" required maxlength="1000"></label><p class="muted">If someone saves a newer revision, you’ll need to review it before saving your draft.</p><div class="actions editor-actions"><button type="submit" disabled>${creating ? "Create article" : "Save revision"}</button><a class="button secondary" href="${url}">Cancel</a></div><p role="status" id="status">${creating ? "Preparing editor…" : "Loading current revision…"}</p><button type="button" id="compare-latest" hidden>Compare latest revision</button><section id="editor-conflict" hidden aria-labelledby="conflict-heading"><h2 id="conflict-heading" tabindex="-1">Review intervening changes</h2><p>Your draft remains in the editor. Compare the saved revisions below, edit your draft to reconcile them, then use the reviewed revision as its new base. Nothing is saved until you choose Save revision.</p><div id="conflict-comparison"></div><button type="button" id="use-reviewed">Use reviewed revision</button></section></form>`,
+    `<p class="breadcrumb">${link("/wiki/", "Articles")} / ${creating ? "Create" : `${link(p.url, p.title)} / Edit`}</p><h1>${creating ? "Create article" : "Edit article"}</h1><p class="meta" id="editing-revision">${creating ? "New article" : `Editing revision ${p.number}`}</p><form id="editor" data-id="${p?.id || ""}">${creating ? `<label>Article ID<input name="id" required maxlength="100" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" aria-describedby="article-id-help"></label><p class="muted" id="article-id-help">Use lowercase letters, numbers and single hyphens. This becomes the article’s address.</p>` : ""}<label>Title<input name="title" required maxlength="200"></label><label>Description<input name="description" required maxlength="600"></label><label>Topic<input name="topic" required maxlength="100"${availableTopics.length ? ' list="wiki-topics"' : ""}></label>${topicList}<details class="editor-metadata"><summary>Metadata &amp; connections</summary><label>Related article IDs (comma-separated)<input name="related" maxlength="4000" placeholder="e.g. onboarding, engineering-handbook"></label><label>Search aliases (comma-separated)<input name="aliases" maxlength="2000" placeholder="Alternate names or acronyms"></label><label>Open questions (one per line)<textarea name="questions" rows="3" maxlength="10000"></textarea></label></details>${mediaSection}<div class="tabs" role="tablist" aria-label="Editor view"><button type="button" role="tab" aria-selected="true" data-editor-mode="write">Write</button><button type="button" role="tab" aria-selected="false" data-editor-mode="preview">Preview</button><button type="button" role="tab" aria-selected="false" class="split-control" data-editor-mode="split">Split</button></div><div class="editor-panes" data-mode="write"><div class="write-pane"><label>Markdown<textarea name="body" required maxlength="100000" rows="24"></textarea></label></div><div class="preview-pane"><h2 id="preview-title"></h2><p id="preview-description" class="muted"></p><article id="preview-body" class="typeset typeset-docs"></article><p id="preview-status" aria-live="polite"></p></div></div><label>Change summary<input name="summary" required maxlength="1000"></label><p class="muted">If someone saves a newer revision, you’ll need to review it before saving your draft.</p><div class="actions editor-actions"><button type="submit" disabled>${creating ? "Create article" : "Save revision"}</button><a class="button secondary" href="${url}">Cancel</a></div><p role="status" id="status">${creating ? "Preparing editor…" : "Loading current revision…"}</p><button type="button" id="compare-latest" hidden>Compare latest revision</button><section id="editor-conflict" hidden aria-labelledby="conflict-heading"><h2 id="conflict-heading" tabindex="-1">Review intervening changes</h2><p>Your draft remains in the editor. Compare the saved revisions below, edit your draft to reconcile them, then use the reviewed revision as its new base. Nothing is saved until you choose Save revision.</p><div id="conflict-comparison"></div><button type="button" id="use-reviewed">Use reviewed revision</button></section>${deleteSection}</form>`,
     { active: "Articles" },
   );
 }

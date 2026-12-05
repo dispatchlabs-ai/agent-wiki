@@ -86,23 +86,30 @@ export function parsePage(text, filename, blob) {
 // per article. Retain the existing 4 MiB per-article read bound. Frame by bytes,
 // not lines or JavaScript character offsets, so Unicode and trailing newlines
 // survive exactly as they do with `cat-file blob`.
-function readPages(repo, entries) {
+function readPages(repo, entries, warnings = []) {
   const pages = new Map();
   if (!entries.length) return pages;
+  const parseSafe = (text, entry) => {
+    try {
+      pages.set(entry.filename, parsePage(text, entry.filename, entry.blob));
+    } catch (error) {
+      warnings.push({
+        kind: "invalid-article",
+        filename: entry.filename,
+        error: error.message,
+      });
+    }
+  };
   // A single incremental change already needs only one object read.
   if (entries.length === 1) {
     const entry = entries[0];
-    pages.set(
-      entry.filename,
-      parsePage(
-        execFileSync("git", ["-C", repo, "cat-file", "blob", entry.blob], {
-          encoding: "utf8",
-          maxBuffer: 4 * 1024 * 1024,
-          stdio: lifecycleStdio(["pipe", "pipe", "pipe"]),
-        }),
-        entry.filename,
-        entry.blob,
-      ),
+    parseSafe(
+      execFileSync("git", ["-C", repo, "cat-file", "blob", entry.blob], {
+        encoding: "utf8",
+        maxBuffer: 4 * 1024 * 1024,
+        stdio: lifecycleStdio(["pipe", "pipe", "pipe"]),
+      }),
+      entry,
     );
     return pages;
   }
@@ -150,14 +157,7 @@ function readPages(repo, entries) {
         output[bodyEnd] !== 10
       )
         throw Error(`Invalid Git object response: ${entry.filename}`);
-      pages.set(
-        entry.filename,
-        parsePage(
-          output.toString("utf8", bodyStart, bodyEnd),
-          entry.filename,
-          entry.blob,
-        ),
-      );
+      parseSafe(output.toString("utf8", bodyStart, bodyEnd), entry);
       offset = bodyEnd + 1;
     }
     if (offset !== output.length) throw Error("Unexpected Git batch output");
@@ -378,11 +378,14 @@ export class GitWiki {
     this.attributions = new Map();
     this.fileInfo = new Map();
     this.linkCache = new Map();
+    this.warnings = [];
+    this.revisionCache = new Map();
     this.refresh();
   }
   refresh() {
     const head = git(this.repo, ["rev-parse", "HEAD"]);
     if (head === this.head) return false;
+    const warnings = [];
     const files = git(this.repo, [
       "ls-tree",
       "-rz",
@@ -405,28 +408,48 @@ export class GitWiki {
         };
       })
       .filter((e) => e.filename.endsWith(".md"));
+    const validEntries = [];
     for (const entry of entries) {
       if (
         entry.type !== "blob" ||
         entry.mode !== "100644" ||
         !/^wiki\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.md$/.test(entry.filename)
-      )
-        throw Error(
-          `Only regular Markdown files are allowed: ${entry.filename}`,
-        );
+      ) {
+        warnings.push({
+          kind: "invalid-path",
+          filename: entry.filename,
+          error: `Only regular Markdown files are allowed: ${entry.filename}`,
+        });
+        continue;
+      }
+      validEntries.push(entry);
     }
     const changed = readPages(
       this.repo,
-      entries.filter((entry) => {
+      validEntries.filter((entry) => {
         const prior = this.pages.get(path.basename(entry.filename, ".md"));
         return prior?.blob !== entry.blob || prior.filename !== entry.filename;
       }),
+      warnings,
     );
     const pages = new Map();
-    for (const entry of entries) {
+    for (const entry of validEntries) {
       const prior = this.pages.get(path.basename(entry.filename, ".md"));
-      const page = changed.get(entry.filename) || prior;
-      if (pages.has(page.id)) throw Error(`Duplicate article: ${page.id}`);
+      const page =
+        changed.get(entry.filename) ||
+        (prior?.blob === entry.blob && prior.filename === entry.filename
+          ? prior
+          : null);
+      if (!page) continue;
+      if (pages.has(page.id)) {
+        warnings.push({
+          kind: "duplicate-article",
+          article: page.id,
+          filename: entry.filename,
+          error: `Duplicate article: ${page.id}`,
+        });
+        continue;
+      }
       pages.set(page.id, page);
     }
     // A whole committed tree is adopted together; dirty worktree files are ignored.
@@ -436,21 +459,67 @@ export class GitWiki {
       linkCache.set(page.blob, links);
       for (const target of [...links, ...page.related]) {
         if (!pages.has(target))
-          throw Error(`Broken article link: ${page.id} -> ${target}`);
+          warnings.push({
+            kind: "broken-link",
+            article: page.id,
+            target,
+            error: `Broken article link: ${page.id} -> ${target}`,
+          });
       }
     }
-    const histories = new Map();
-    const log = git(this.repo, [
-      "log",
-      "--first-parent",
-      "--diff-merges=first-parent",
-      "--no-renames",
-      "--format=%x1e%H%x1f%cI%x1f%s",
-      "--name-status",
-      head,
-      "--",
-      "wiki",
-    ]);
+    let histories;
+    let log = null;
+    if (this.head) {
+      try {
+        const chain = git(this.repo, [
+          "rev-list",
+          "--first-parent",
+          `${this.head}..${head}`,
+        ])
+          .split("\n")
+          .filter(Boolean);
+        if (chain.length) {
+          const firstParent = git(this.repo, [
+            "show",
+            "-s",
+            "--format=%P",
+            chain.at(-1),
+          ]).split(" ")[0];
+          if (firstParent === this.head) {
+            histories = new Map(
+              [...this.histories].map(([id, list]) => [id, [...list]]),
+            );
+            log = git(this.repo, [
+              "log",
+              "--first-parent",
+              "--diff-merges=first-parent",
+              "--no-renames",
+              "--format=%x1e%H%x1f%cI%x1f%s",
+              "--name-status",
+              `${this.head}..${head}`,
+              "--",
+              "wiki",
+            ]);
+          }
+        }
+      } catch {
+        // Fall back to full history walk on rebase or shallow/non-linear changes.
+      }
+    }
+    if (log === null) {
+      histories = new Map();
+      log = git(this.repo, [
+        "log",
+        "--first-parent",
+        "--diff-merges=first-parent",
+        "--no-renames",
+        "--format=%x1e%H%x1f%cI%x1f%s",
+        "--name-status",
+        head,
+        "--",
+        "wiki",
+      ]);
+    }
     for (const record of log.split("\x1e").filter(Boolean).reverse()) {
       const [header, ...names] = record.split("\n");
       const [commit, created_at, summary] = header.split("\x1f");
@@ -473,6 +542,7 @@ export class GitWiki {
     this.pages = pages;
     this.linkCache = linkCache;
     this.histories = histories;
+    this.warnings = warnings;
     this.fileInfo = new Map(
       [...histories].map(([id, history]) => [id, history.at(-1)]),
     );
@@ -510,22 +580,40 @@ export class GitWiki {
     );
     if (!ref) return null;
     const filename = ref.filename;
-    const body = execFileSync(
-      "git",
-      ["-C", this.repo, "show", `${ref.commit}:${filename}`],
-      { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 },
-    );
-    return this.describe(
-      parsePage(
+    const cacheKey = `${ref.commit}:${filename}`;
+    this.revisionCache ||= new Map();
+    let parsed = this.revisionCache.get(cacheKey);
+    if (parsed) {
+      this.revisionCache.delete(cacheKey);
+      this.revisionCache.set(cacheKey, parsed);
+    } else {
+      const body = execFileSync(
+        "git",
+        ["-C", this.repo, "show", `${ref.commit}:${filename}`],
+        {
+          encoding: "utf8",
+          maxBuffer: 4 * 1024 * 1024,
+          stdio: lifecycleStdio(["pipe", "pipe", "pipe"]),
+        },
+      );
+      parsed = parsePage(
         body,
         filename,
         git(this.repo, ["rev-parse", `${ref.commit}:${filename}`]),
-      ),
-      ref,
-    );
+      );
+      if (this.revisionCache.size >= 64)
+        this.revisionCache.delete(this.revisionCache.keys().next().value);
+      this.revisionCache.set(cacheKey, parsed);
+    }
+    return this.describe(parsed, ref);
   }
   describe(page, ref = this.fileInfo.get(page.id)) {
-    const { number, created_at, summary } = ref;
+    const {
+      number = 1,
+      created_at = page.updated || "",
+      summary = page.summary || "",
+      commit = this.head,
+    } = ref || {};
     return {
       ...page,
       number,
@@ -533,8 +621,8 @@ export class GitWiki {
       summary,
       change_type: page.change_type || (number === 1 ? "created" : "updated"),
       revision_id: page.blob,
-      commit: ref.commit,
-      revisionCount: this.fileInfo.get(page.id).number,
+      commit,
+      revisionCount: this.fileInfo.get(page.id)?.number || number,
       url: `/wiki/${page.id}/`,
     };
   }

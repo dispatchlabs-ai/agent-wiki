@@ -43,7 +43,8 @@ import {
   attachmentView,
 } from "./evidence-views.mjs";
 import { pipeline } from "node:stream/promises";
-import { ArticleMediaStore } from "./article-media.mjs";
+import { ArticleMediaStore, publishArticleMedia } from "./article-media.mjs";
+import { createHash } from "node:crypto";
 import { WikiError } from "./errors.mjs";
 import http from "node:http";
 import fs from "node:fs";
@@ -144,6 +145,9 @@ export function createWiki({
   traceSearchPool = null,
   trustedProxy = process.env.WIKI_TRUSTED_PROXY || null,
   defaultOAuthAgent = process.env.WIKI_OAUTH_DEFAULT_AGENT || null,
+  brandTitle = process.env.WIKI_TITLE || "Agent Wiki",
+  brandSubtitle = process.env.WIKI_SUBTITLE ||
+    "Memory, with a path back to the evidence",
 } = {}) {
   if (typeof conversations !== "boolean")
     throw Error("conversations must be boolean");
@@ -223,7 +227,18 @@ export function createWiki({
   });
   const articleRefresh = new ArticleRefresh(wiki, database),
     citations = new ArticleCitations(),
-    cache = new Map();
+    cache = new Map(),
+    staticAssetCache = new Map();
+  function readStaticAsset(filename) {
+    let entry = staticAssetCache.get(filename);
+    if (!entry) {
+      const body = fs.readFileSync(filename, "utf8");
+      const etag = `"${createHash("sha256").update(body).digest("base64url").slice(0, 16)}"`;
+      entry = { body, etag };
+      staticAssetCache.set(filename, entry);
+    }
+    return entry;
+  }
   let error = null,
     storageError = null,
     indexError = null,
@@ -243,20 +258,22 @@ export function createWiki({
           else indexError = result.error;
           return;
         }
-        index.pin(result.snapshot?.head || wiki.head);
-        if (result.snapshot) {
-          Object.assign(wiki, result.snapshot);
-          cache.clear();
+        if (result.snapshot || error || storageError || indexError) {
+          index.pin(result.snapshot?.head || wiki.head);
+          if (result.snapshot) {
+            Object.assign(wiki, result.snapshot);
+            cache.clear();
+          }
+          // Once both readers have adopted the same commit, checkpoint on the
+          // worker and repin before another refresh. This gives SQLite a reader
+          // gap for WAL recycling even during continuously advancing Git HEADs.
+          const checkpoint = await articleRefresh.checkpoint();
+          if (checkpoint.error) throw Error(checkpoint.error);
+          index.pin(wiki.head);
+          stats = result.stats;
+          error = storageError = indexError = null;
+          refreshUnavailable = false;
         }
-        // Once both readers have adopted the same commit, checkpoint on the
-        // worker and repin before another refresh. This gives SQLite a reader
-        // gap for WAL recycling even during continuously advancing Git HEADs.
-        const checkpoint = await articleRefresh.checkpoint();
-        if (checkpoint.error) throw Error(checkpoint.error);
-        index.pin(wiki.head);
-        stats = result.stats;
-        error = storageError = indexError = null;
-        refreshUnavailable = false;
       })
       .catch((failure) => {
         // A worker crash can occur after committing its index but before sending
@@ -409,7 +426,7 @@ export function createWiki({
         req.headers.accept?.includes("text/html") &&
         (!req.headers["sec-fetch-dest"] ||
           req.headers["sec-fetch-dest"] === "document") &&
-        /^(?:\/|\/new\/|\/wiki\/|\/wiki\/[a-z0-9-]+\/(?:(?:history|edit|compare|sources)\/|revision\/(?:[1-9][0-9]*|[a-f0-9]{40})\/)?|\/search\/|\/traces\/(?:[a-z0-9-]+\/)?|\/conversations\/(?:chat-[a-f0-9]{24}\/)?|\/files\/[a-f0-9]{64}\.(?:png|jpg|gif|webp|pdf|bin)\/)$/.test(
+        /^(?:\/|\/new\/|\/wiki\/|\/wiki\/[a-z0-9-]+\/(?:(?:history|edit|compare|sources)\/|revision\/(?:[1-9][0-9]*|[a-f0-9]{40})\/)?|\/search\/|\/traces\/(?:[a-z0-9-]+\/)?|\/conversations\/(?:chat-[a-f0-9]{24}\/)?|\/files\/[a-f0-9]{64}\.(?:png|jpg|jpeg|gif|webp|pdf|bin)\/)$/.test(
           navigationURL.pathname,
         );
 
@@ -417,6 +434,62 @@ export function createWiki({
         return send(200, { status: "ok" });
       if (req.headers.host !== new URL(origin).host)
         return send(403, { error: "Invalid host" });
+      // Serve immutable/static UI assets before auth or article refresh so
+      // browser styling never spawns Git or breaks during index recovery.
+      if (req.method === "GET" && url.pathname.startsWith("/assets/")) {
+        const serveStatic = (filename, type, immutable = false) => {
+          if (!fs.existsSync(filename))
+            return send(404, { error: "Asset not found" });
+          const { body, etag } = readStaticAsset(filename);
+          const headers = {
+            ...responseHeaders(type),
+            "Cache-Control": immutable
+              ? "public, max-age=31536000, immutable"
+              : "public, max-age=300",
+            ETag: etag,
+          };
+          if (req.headers["if-none-match"] === etag) {
+            res.writeHead(304, headers);
+            res.end();
+            return;
+          }
+          res.writeHead(200, headers);
+          res.end(body);
+        };
+        const vendor = /^\/assets\/vendor\/([a-zA-Z0-9.-]+\.(?:js|txt))$/.exec(
+          url.pathname,
+        );
+        if (vendor) {
+          browserAsset = true;
+          return serveStatic(
+            path.join(assetRoot, "vendor", vendor[1]),
+            vendor[1].endsWith(".js") ? "text/javascript" : "text/plain",
+            /-[A-Z0-9]{8}\.js$/.test(vendor[1]),
+          );
+        }
+        const asset = {
+          "/assets/auth.js": ["auth.js", "text/javascript"],
+          "/assets/brand-mark.svg": ["brand-mark.svg", "image/svg+xml"],
+          "/assets/favicon.svg": ["favicon.svg", "image/svg+xml"],
+          "/assets/typeset.css": ["typeset.css", "text/css"],
+          "/assets/ui.css": ["ui.css", "text/css"],
+          "/assets/components.css": ["components.css", "text/css"],
+          "/assets/diagram.css": ["diagram.css", "text/css"],
+          "/assets/diagram.html": ["diagram.html", "text/html"],
+          "/assets/edit-contract.js": ["edit-contract.js", "text/javascript"],
+          "/assets/wiki-tools.js": ["wiki-tools.js", "text/javascript"],
+          "/assets/client.js": ["client.js", "text/javascript"],
+          "/assets/agent-consent.js": ["agent-consent.js", "text/javascript"],
+          "/assets/search-results.js": ["search-results.js", "text/javascript"],
+          "/assets/style.css": ["style.css", "text/css"],
+          "/assets/theme.css": ["theme.css", "text/css"],
+          "/assets/theme.js": ["theme.js", "text/javascript"],
+        }[url.pathname];
+        if (asset) {
+          diagramDocument = url.pathname === "/assets/diagram.html";
+          return serveStatic(path.join(assetRoot, asset[0]), asset[1]);
+        }
+      }
       if (!conversations && evidencePath(url.pathname))
         return send(404, {
           error: "Conversations are disabled",
@@ -724,6 +797,7 @@ export function createWiki({
         }
         if (req.method === "GET" && url.pathname === "/auth/login") {
           if (!auth) return send(503, { error: "Sign-in unavailable" });
+          control.limitLogin("oidc:" + clientAddress(req), 60);
           control.consumeLogin(cookieValue(req, "wiki_login"));
           const loginDestination = returnPath(
             url.searchParams.get("return_to"),
@@ -804,19 +878,6 @@ export function createWiki({
             );
           }
         }
-        const publicAsset = {
-          "/assets/client.js": ["client.js", "text/javascript"],
-          "/assets/auth.js": ["auth.js", "text/javascript"],
-          "/assets/agent-consent.js": ["agent-consent.js", "text/javascript"],
-          "/assets/edit-contract.js": ["edit-contract.js", "text/javascript"],
-          "/assets/style.css": ["style.css", "text/css"],
-        }[url.pathname];
-        if (req.method === "GET" && publicAsset)
-          return send(
-            200,
-            fs.readFileSync(path.join(assetRoot, publicAsset[0]), "utf8"),
-            publicAsset[1],
-          );
         token = cookieValue(req, "wiki_session");
         actor = control.authenticate(token);
         renderContext.getStore().evidenceAccess =
@@ -944,7 +1005,8 @@ export function createWiki({
             return send(403, { error: "Invalid request" });
           return send(200, { redirect: remoteAgents.approve(actor.id, form) });
         }
-        if (url.pathname === "/agents/" && req.method === "GET")
+        if (url.pathname === "/agents/" && req.method === "GET") {
+          control.require(actor.id, "reader");
           return send(
             200,
             agentsPage(
@@ -957,7 +1019,9 @@ export function createWiki({
             ),
             "text/html",
           );
+        }
         if (url.pathname === "/api/agents") {
+          control.require(actor.id, "reader");
           const agents = agentAuth.agents;
           if (req.method === "GET")
             return send(200, { agents: agents.list(actor.id) });
@@ -1103,6 +1167,60 @@ export function createWiki({
             id: invitation.id,
             url: origin + "/auth/local/setup#" + invitation.token,
           });
+        }
+        if (url.pathname === "/api/access/principals") {
+          control.require(actor.id, "manager");
+          if (req.method !== "POST" || !csrf())
+            return send(403, { error: "Invalid request" });
+          const body = await readJSON();
+          if (!control.authenticate(token))
+            return send(401, { error: "Sign in required" });
+          control.setActive(actor.id, body?.principal, body?.active);
+          return send(200, { saved: true });
+        }
+        if (url.pathname === "/api/access/groups") {
+          control.require(actor.id, "manager");
+          if (req.method === "GET")
+            return send(200, { groups: control.groups() });
+          if (req.method !== "POST" || !csrf())
+            return send(403, { error: "Invalid request" });
+          const body = await readJSON();
+          if (!control.authenticate(token))
+            return send(401, { error: "Sign in required" });
+          switch (body?.action) {
+            case "create":
+              return send(
+                201,
+                control.createGroup(actor.id, body.name, body.role ?? null),
+              );
+            case "role":
+              control.setGroupRole(actor.id, body.group, body.role ?? null);
+              break;
+            case "member":
+              control.setGroupMember(
+                actor.id,
+                body.group,
+                body.principal,
+                body.member,
+              );
+              break;
+            case "delete":
+              control.deleteGroup(actor.id, body.group);
+              break;
+            default:
+              return send(400, { error: "Unknown group action" });
+          }
+          return send(200, { saved: true });
+        }
+        if (url.pathname === "/api/access/connections") {
+          control.require(actor.id, "manager");
+          if (req.method !== "POST" || !csrf())
+            return send(403, { error: "Invalid request" });
+          const body = await readJSON();
+          if (!control.authenticate(token))
+            return send(401, { error: "Sign in required" });
+          remoteAgents.revoke(actor.id, body?.connection);
+          return send(200, { saved: true });
         }
         if (url.pathname === "/api/access") {
           control.require(actor.id, "manager");
@@ -1271,6 +1389,92 @@ export function createWiki({
           res.removeListener("close", cancel);
         }
       }
+      if (req.method === "POST" && url.pathname === "/api/article-media") {
+        if (
+          !canWrite ||
+          !articleMedia.root ||
+          (agentToken
+            ? req.headers.origin !== undefined && req.headers.origin !== origin
+            : req.headers.origin !== origin) ||
+          req.headers["x-wiki-write"] !== "1" ||
+          (req.headers["sec-fetch-site"] &&
+            req.headers["sec-fetch-site"] !== "same-origin")
+        )
+          return send(403, { error: "Article media upload unavailable" });
+        const mimeExt = {
+          "image/png": "png",
+          "image/jpeg": "jpg",
+          "image/gif": "gif",
+          "image/webp": "webp",
+          "application/pdf": "pdf",
+        }[req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase()];
+        const rawName = req.headers["x-file-name"]
+          ? decodeURIComponent(String(req.headers["x-file-name"])).replace(
+              /^.*[/\\]/,
+              "",
+            )
+          : "";
+        const nameExt = path.extname(rawName).slice(1).toLowerCase();
+        const ext = ["png", "jpg", "jpeg", "gif", "webp", "pdf"].includes(
+          nameExt,
+        )
+          ? nameExt
+          : mimeExt;
+        if (!ext)
+          return send(400, {
+            error: "Upload a PNG, JPEG, GIF, WebP, or PDF file",
+            code: "INVALID_MEDIA",
+          });
+        const maxBytes = 20 * 1024 * 1024;
+        const tempDir = await fs.promises.mkdtemp(
+          path.join(os.tmpdir(), "wiki-media-upload-"),
+        );
+        const tempFile = path.join(tempDir, `upload.${ext}`);
+        try {
+          let size = 0;
+          const out = fs.createWriteStream(tempFile, { mode: 0o600 });
+          try {
+            for await (const chunk of req) {
+              size += chunk.length;
+              if (size > maxBytes) {
+                out.destroy();
+                return send(413, {
+                  error: "Media upload exceeds 20 MiB",
+                  code: "MEDIA_TOO_LARGE",
+                });
+              }
+              if (!out.write(chunk))
+                await new Promise((resolve) =>
+                  out.once("drain", () => resolve(undefined)),
+                );
+            }
+            await new Promise((resolve, reject) => {
+              out.on("error", reject);
+              out.end(() => resolve(undefined));
+            });
+          } finally {
+            out.destroy();
+          }
+          const published = await publishArticleMedia({
+            root: articleMedia.root,
+            sourceFile: tempFile,
+            name: rawName || `upload.${ext}`,
+            source:
+              String(req.headers["x-media-source"] || "").trim() ||
+              (actor ? `Uploaded by ${actor.id}` : "Uploaded via wiki"),
+            sourceUrl: undefined,
+            sourceDate: undefined,
+          });
+          return send(201, published);
+        } catch (uploadError) {
+          return send(400, {
+            error: uploadError.message || "Media upload failed",
+            code: "INVALID_MEDIA",
+          });
+        } finally {
+          await fs.promises.rm(tempDir, { recursive: true, force: true });
+        }
+      }
       const writeDraft = {
         "/api/articles/edits": (draft) => draft,
         "/api/articles/patches": articleEditDraft,
@@ -1339,46 +1543,6 @@ export function createWiki({
           error: "Article index is recovering",
           code: "WIKI_UNAVAILABLE",
         });
-      const vendor = /^\/assets\/vendor\/([a-zA-Z0-9.-]+\.(?:js|txt))$/.exec(
-        url.pathname,
-      );
-      if (vendor) {
-        const filename = path.join(assetRoot, "vendor", vendor[1]);
-        if (!fs.existsSync(filename))
-          return send(404, { error: "Asset not found" });
-        browserAsset = true;
-        return send(
-          200,
-          fs.readFileSync(filename, "utf8"),
-          vendor[1].endsWith(".js") ? "text/javascript" : "text/plain",
-        );
-      }
-      const asset = {
-        "/assets/auth.js": ["auth.js", "text/javascript"],
-        "/assets/brand-mark.svg": ["brand-mark.svg", "image/svg+xml"],
-        "/assets/favicon.svg": ["favicon.svg", "image/svg+xml"],
-        "/assets/typeset.css": ["typeset.css", "text/css"],
-        "/assets/ui.css": ["ui.css", "text/css"],
-        "/assets/components.css": ["components.css", "text/css"],
-        "/assets/diagram.css": ["diagram.css", "text/css"],
-        "/assets/diagram.html": ["diagram.html", "text/html"],
-        "/assets/edit-contract.js": ["edit-contract.js", "text/javascript"],
-        "/assets/wiki-tools.js": ["wiki-tools.js", "text/javascript"],
-        "/assets/client.js": ["client.js", "text/javascript"],
-        "/assets/agent-consent.js": ["agent-consent.js", "text/javascript"],
-        "/assets/search-results.js": ["search-results.js", "text/javascript"],
-        "/assets/style.css": ["style.css", "text/css"],
-        "/assets/theme.css": ["theme.css", "text/css"],
-        "/assets/theme.js": ["theme.js", "text/javascript"],
-      }[url.pathname];
-      if (asset) {
-        diagramDocument = url.pathname === "/assets/diagram.html";
-        return send(
-          200,
-          fs.readFileSync(path.join(assetRoot, asset[0]), "utf8"),
-          asset[1],
-        );
-      }
       const articleAsset = ArticleMediaStore.asset(url.pathname);
       if (articleAsset) {
         if (req.method !== "GET")
@@ -1386,7 +1550,7 @@ export function createWiki({
         const opened = await articleMedia.open(articleAsset, req.headers.range);
         const headers = {
           ...opened.headers,
-          "Cache-Control": "no-store",
+          "Cache-Control": "private, max-age=3600",
           "X-Content-Type-Options": "nosniff",
           "Content-Security-Policy": "sandbox; default-src 'none'",
           "Referrer-Policy": "no-referrer",
@@ -1408,7 +1572,12 @@ export function createWiki({
       }
       if (evidence && url.pathname.startsWith("/api/evidence/v1/")) {
         const route = url.pathname.slice("/api/evidence/v1/".length);
-        if (!/^[a-zA-Z0-9][a-zA-Z0-9/_.-]*$/.test(route))
+        if (
+          !/^[a-zA-Z0-9][a-zA-Z0-9/_.-]*$/.test(route) ||
+          route
+            .split("/")
+            .some((segment) => !segment || segment === "." || segment === "..")
+        )
           return send(404, { error: "Not found" });
         const upstream = await evidence.response(
           route,
@@ -1441,7 +1610,7 @@ export function createWiki({
       }
       if (evidence) {
         const media = url.pathname.match(
-          /^\/media\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|pdf|bin))$/,
+          /^\/media\/([a-f0-9]{64}\.(?:png|jpg|jpeg|gif|webp|pdf|bin))$/,
         );
         if (media) {
           const upstream = await evidence.response(
@@ -1478,7 +1647,7 @@ export function createWiki({
           return;
         }
         const fileJSON = url.pathname.match(
-          /^\/api\/files\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|pdf|bin))\.json$/,
+          /^\/api\/files\/([a-f0-9]{64}\.(?:png|jpg|jpeg|gif|webp|pdf|bin))\.json$/,
         );
         if (fileJSON) {
           const data = await evidence.attachment(fileJSON[1]);
@@ -1504,7 +1673,7 @@ export function createWiki({
           });
         }
         const file = url.pathname.match(
-          /^\/files\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|pdf|bin))\/$/,
+          /^\/files\/([a-f0-9]{64}\.(?:png|jpg|jpeg|gif|webp|pdf|bin))\/$/,
         );
         if (file) {
           const data = await evidence.attachment(file[1]);
@@ -1759,6 +1928,9 @@ export function createWiki({
             state: indexError ? "degraded" : "ready",
             error: indexError,
           },
+          articleMedia: {
+            state: articleMedia.root ? "ready" : "disabled",
+          },
           ...(canTrace
             ? {
                 traceArchive: await traceStore.healthAsync(),
@@ -1774,6 +1946,7 @@ export function createWiki({
           state: degraded ? "degraded" : "ready",
           commit: wiki.head,
           articles: wiki.pages.size,
+          warnings: wiki.warnings || [],
           index: stats,
           error,
           write: canWrite,
@@ -1792,6 +1965,7 @@ export function createWiki({
           }).map((tool) => tool.name),
           mcp: { url: origin + "/mcp", transport: "streamable-http" },
           write: canWrite,
+          articleMedia: !!articleMedia.root,
           externalEvidence: !!evidence,
           conversations,
           evidenceAccess: canTrace,
@@ -1801,6 +1975,91 @@ export function createWiki({
         });
       if (url.pathname === "/api/articles/catalog.json")
         return send(200, wiki.catalog());
+      if (url.pathname === "/api/articles/list.json") {
+        const topic = url.searchParams.get("topic") || "";
+        const sort = url.searchParams.get("sort") || "title";
+        const updatedBefore = url.searchParams.get("updated_before") || "";
+        const orphans = url.searchParams.get("orphans") === "true";
+        const limit = Number(url.searchParams.get("limit") || 50);
+        const offset = Number(url.searchParams.get("offset") || 0);
+        if (
+          !["title", "updated"].includes(sort) ||
+          !Number.isInteger(limit) ||
+          limit < 1 ||
+          limit > 100 ||
+          !Number.isInteger(offset) ||
+          offset < 0 ||
+          offset > 10000
+        )
+          return send(400, { error: "Invalid catalog parameters" });
+        let items = wiki.catalog();
+        if (topic) items = items.filter((p) => p.topic === topic);
+        if (updatedBefore)
+          items = items.filter((p) => p.updated_at < updatedBefore);
+        if (orphans)
+          items = items.filter((p) => index.backlinks(p.id).length === 0);
+        items.sort((a, b) =>
+          sort === "updated"
+            ? b.updated_at.localeCompare(a.updated_at) ||
+              a.title.localeCompare(b.title)
+            : a.title.localeCompare(b.title),
+        );
+        return send(200, {
+          total: items.length,
+          nextOffset: offset + limit < items.length ? offset + limit : null,
+          articles: items.slice(offset, offset + limit),
+        });
+      }
+      if (url.pathname === "/api/articles/topics.json") {
+        const grouped = new Map();
+        for (const p of wiki.catalog()) {
+          const entry = grouped.get(p.topic) || {
+            topic: p.topic,
+            articles: 0,
+            latest_updated_at: "",
+          };
+          entry.articles++;
+          if (p.updated_at > entry.latest_updated_at)
+            entry.latest_updated_at = p.updated_at;
+          grouped.set(p.topic, entry);
+        }
+        return send(200, {
+          topics: [...grouped.values()].sort((a, b) =>
+            a.topic.localeCompare(b.topic),
+          ),
+        });
+      }
+      if (url.pathname === "/api/articles/questions.json") {
+        const topic = url.searchParams.get("topic") || "";
+        const limit = Number(url.searchParams.get("limit") || 50);
+        const offset = Number(url.searchParams.get("offset") || 0);
+        if (
+          !Number.isInteger(limit) ||
+          limit < 1 ||
+          limit > 200 ||
+          !Number.isInteger(offset) ||
+          offset < 0 ||
+          offset > 10000
+        )
+          return send(400, { error: "Invalid questions parameters" });
+        const all = [];
+        for (const p of wiki.pages.values()) {
+          if (topic && p.topic !== topic) continue;
+          for (const question of p.questions || [])
+            all.push({
+              question,
+              article_id: p.id,
+              title: p.title,
+              topic: p.topic,
+              url: `/wiki/${p.id}/`,
+            });
+        }
+        return send(200, {
+          total: all.length,
+          nextOffset: offset + limit < all.length ? offset + limit : null,
+          questions: all.slice(offset, offset + limit),
+        });
+      }
       if (
         url.pathname === "/api/articles/search" ||
         url.pathname === "/search/"
@@ -1812,6 +2071,9 @@ export function createWiki({
             offset: Number(url.searchParams.get("offset") || 0),
             topic: url.searchParams.get("topic") || "",
             state: url.searchParams.get("state") || "",
+            sort: url.searchParams.get("sort") || "",
+            updated_before: url.searchParams.get("updated_before") || "",
+            updated_after: url.searchParams.get("updated_after") || "",
           });
         } catch (e) {
           return send(400, { error: e.message });
@@ -1850,10 +2112,36 @@ export function createWiki({
           view === "history" ? null : articleReadOptions(url.searchParams);
         const revisions =
           view === "history" ? await articleRefresh.history(id) : null;
+        const resolveName = (id) => control?.principalName(id) || null;
+        const enrichAttribution = (revs) =>
+          revs.map((rev) => {
+            const a = rev.attribution;
+            if (!a || !control) return rev;
+            const actorName = resolveName(a.actor);
+            const authority = a.authority
+              ? {
+                  ...a.authority,
+                  ...(a.authority.subject
+                    ? { subject_name: resolveName(a.authority.subject) }
+                    : {}),
+                  ...(a.authority.initiator
+                    ? { initiator_name: resolveName(a.authority.initiator) }
+                    : {}),
+                }
+              : null;
+            return {
+              ...rev,
+              attribution: {
+                ...a,
+                ...(actorName ? { actor_name: actorName } : {}),
+                authority,
+              },
+            };
+          });
         const result =
           view === "history"
             ? revisions.length
-              ? { id, revisions }
+              ? { id, revisions: enrichAttribution(revisions) }
               : null
             : view === "current"
               ? wiki.current(id)
@@ -1885,7 +2173,13 @@ export function createWiki({
       if (url.pathname === "/") html = home(wiki, url.searchParams, canTrace);
       if (url.pathname === "/wiki/")
         html = topics(wiki, url.searchParams, canWrite);
-      if (url.pathname === "/new/") html = editorView(null, canWrite);
+      const editorTopics = () =>
+        [...new Set(wiki.catalog().map((p) => p.topic))].sort();
+      if (url.pathname === "/new/")
+        html = editorView(null, canWrite, {
+          topics: editorTopics(),
+          mediaUpload: !!articleMedia.root,
+        });
       const route = url.pathname.match(
         /^\/wiki\/([a-z0-9-]+)\/(?:(history|edit|compare|sources)\/|revision\/([1-9][0-9]*|[a-f0-9]{40})\/)?$/,
       );
@@ -1899,12 +2193,17 @@ export function createWiki({
           const history = await articleRefresh.history(id, snapshot);
           html =
             view === "history"
-              ? historyView(snapshot, id, history)
+              ? historyView(snapshot, id, history, (pid) =>
+                  control?.principalName(pid),
+                )
               : await compareView(snapshot, id, url.searchParams, history);
         } else if (view === "sources")
           html = sourcesView(wiki, id, url.searchParams);
         else if (view === "edit" && wiki.current(id))
-          html = editorView(wiki.current(id), canWrite);
+          html = editorView(wiki.current(id), canWrite, {
+            topics: editorTopics(),
+            mediaUpload: !!articleMedia.root,
+          });
         else if (!view)
           html = await article(
             wiki,
@@ -1919,12 +2218,6 @@ export function createWiki({
       cache.set(key, html);
       send(200, html, "text/html");
     } catch (e) {
-      if (control && protectedResponse && !(e instanceof WikiError)) {
-        if (!res.headersSent)
-          return send(404, { error: "Not found", code: "NOT_FOUND" });
-        res.destroy();
-        return;
-      }
       if (!(e instanceof WikiError)) console.error(e);
       if (!res.headersSent)
         send(e instanceof WikiError ? e.status : 500, {
@@ -1935,8 +2228,9 @@ export function createWiki({
     }
   };
   const server = http.createServer((req, res) =>
-    renderContext.run({ conversations, evidenceAccess: !control }, () =>
-      handleRequest(req, res),
+    renderContext.run(
+      { conversations, evidenceAccess: !control, brandTitle, brandSubtitle },
+      () => handleRequest(req, res),
     ),
   );
   const mcpApi = new McpApiClient(server, origin);
@@ -1947,10 +2241,16 @@ export function createWiki({
       evidenceAccess,
       externalEvidence: !!evidence,
       agentContext: () => mcpIdentity.getStore()?.agent || null,
-      request: async (route, draft, signal) => {
+      request: async (route, draft, signal, options) => {
         const context = mcpIdentity.getStore();
         try {
-          return await mcpApi.request(route, draft, signal, context?.headers);
+          return await mcpApi.request(
+            route,
+            draft,
+            signal,
+            context?.headers,
+            options,
+          );
         } finally {
           // MCP may send stream headers before the tool finishes. Check again
           // before releasing its result, including revocation after the API reply.
@@ -2024,7 +2324,7 @@ if (
   if (!settings && !localLogin)
     throw Error("Enable Google/OIDC or local login");
   const auth = settings ? configuredOIDC(settings, origin) : null;
-  createWiki({
+  const server = createWiki({
     conversations,
     traceIndexRoot,
     control,
@@ -2037,4 +2337,17 @@ if (
     write: process.env.WIKI_WRITE === "1",
     push: process.env.WIKI_PUSH === "1",
   }).listen(port, host, () => console.log(`Wiki: http://${host}:${port}`));
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const force = setTimeout(() => process.exit(1), 15000);
+    force.unref();
+    server.close(() => {
+      control.close();
+      process.exit(0);
+    });
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
 }

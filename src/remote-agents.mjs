@@ -114,12 +114,22 @@ export class RemoteAgents {
         "DELETE FROM remote_clients WHERE created<? AND id NOT IN (SELECT client FROM remote_grants)",
       )
       .run(this.agents.now() - 86400000 * 30);
-    if (
-      Number(
-        this.db.prepare("SELECT count(*) n FROM remote_clients").get().n,
-      ) >= 10000
-    )
-      invalid("temporarily_unavailable", 429);
+    const totalClients = Number(
+      this.db.prepare("SELECT count(*) n FROM remote_clients").get().n,
+    );
+    if (totalClients >= 10000) {
+      this.db
+        .prepare(
+          "DELETE FROM remote_clients WHERE id IN (SELECT id FROM remote_clients WHERE id NOT IN (SELECT client FROM remote_grants) ORDER BY created ASC LIMIT ?)",
+        )
+        .run(totalClients - 9500);
+      if (
+        Number(
+          this.db.prepare("SELECT count(*) n FROM remote_clients").get().n,
+        ) >= 10000
+      )
+        invalid("temporarily_unavailable", 429);
+    }
     const id = randomUUID();
     this.db
       .prepare("INSERT INTO remote_clients VALUES (?,?,?,?)")
@@ -172,6 +182,7 @@ export class RemoteAgents {
     };
   }
   choices(actor) {
+    if (!this.agents.hasSpace(actor, "default", "read")) return [];
     if (this.defaultAgent) {
       this.agents.human(actor);
       const agent = this.agents.get(this.defaultAgent);
@@ -200,9 +211,13 @@ export class RemoteAgents {
   }
   consent(actor, params, csrf) {
     const request = this.request(params);
+    const actorRole = this.control.role(actor.id);
+    const rank = { reader: 1, editor: 2, manager: 3 };
+    const effectiveRole = (agentRole) =>
+      rank[actorRole] >= 2 && rank[agentRole] >= 2 ? "editor" : "reader";
     const choices = this.choices(actor.id).map((a) => ({
       ...a,
-      role: this.control.role(a.id),
+      role: effectiveRole(this.control.role(a.id)),
     }));
     return shell(
       this.defaultAgent ? "Connect to the wiki" : "Connect an agent",
@@ -251,8 +266,12 @@ export class RemoteAgents {
       }
     }
     this.agents.require(actor, agent, "invoke");
-    const scopes = request.scopes.filter((s) =>
-      this.agents.hasSpace(agent, "default", scopeActions[s]),
+    // Effective OAuth scope is always bounded by BOTH the human's current role
+    // and the agent's current role — a reader can never escalate through an editor agent.
+    const scopes = request.scopes.filter(
+      (s) =>
+        this.agents.hasSpace(agent, "default", scopeActions[s]) &&
+        this.agents.hasSpace(actor, "default", scopeActions[s]),
     );
     if (!scopes.includes("wiki:read")) invalid("invalid_scope");
     const code = secret();
@@ -286,8 +305,12 @@ export class RemoteAgents {
     this.agents.human(grant.principal);
     this.agents.require(grant.principal, grant.agent, "invoke");
     this.agents.run(grant.run);
-    for (const s of JSON.parse(grant.scope))
-      this.agents.authorize(grant.run, "default", scopeActions[s]);
+    for (const s of JSON.parse(grant.scope)) {
+      const action = scopeActions[s];
+      if (!this.agents.hasSpace(grant.principal, "default", action))
+        invalid("invalid_grant");
+      this.agents.authorize(grant.run, "default", action);
+    }
     return grant;
   }
   issue(grant) {
@@ -473,11 +496,19 @@ export class RemoteAgents {
       this.revoke(row.principal, row.id);
   }
   revoke(actor, id) {
-    const row =
+    return this.control.transaction(() => {
+      const isManager = this.control.role(actor) === "manager";
+      const row =
+        (isManager
+          ? this.db.prepare("SELECT * FROM remote_grants WHERE id=?").get(id)
+          : this.db
+              .prepare("SELECT * FROM remote_grants WHERE id=? AND principal=?")
+              .get(id, actor)) || invalid("access_denied", 403);
       this.db
-        .prepare("SELECT * FROM remote_grants WHERE id=? AND principal=?")
-        .get(id, actor) || invalid("access_denied", 403);
-    this.db.prepare("UPDATE remote_grants SET active=0 WHERE id=?").run(row.id);
-    this.agents.stop(actor, row.run);
+        .prepare("UPDATE remote_grants SET active=0 WHERE id=?")
+        .run(row.id);
+      this.db.prepare("UPDATE agent_runs SET active=0 WHERE id=?").run(row.run);
+      this.agents.record(actor, "agent:stop", row.run);
+    });
   }
 }

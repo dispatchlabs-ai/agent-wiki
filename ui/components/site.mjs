@@ -7,7 +7,10 @@ const destinations = [
   ["/traces/", "Conversations"],
 ];
 
-export function Brand() {
+export function Brand({
+  brandTitle = "Agent Wiki",
+  brandSubtitle = "Memory, with a path back to the evidence",
+} = {}) {
   return h(
     "a",
     { href: "/", className: "brand" },
@@ -15,13 +18,9 @@ export function Brand() {
       "span",
       { className: "brand-lockup" },
       h("span", { className: "brand-mark", "aria-hidden": true }),
-      h("span", null, "Agent Wiki"),
+      h("span", null, brandTitle),
     ),
-    h(
-      "span",
-      { className: "brand-subtitle" },
-      "Memory, with a path back to the evidence",
-    ),
+    h("span", { className: "brand-subtitle" }, brandSubtitle),
   );
 }
 
@@ -49,11 +48,13 @@ export function SiteHeader({
   active,
   signedOut = false,
   conversations = true,
+  brandTitle = "Agent Wiki",
+  brandSubtitle = "Memory, with a path back to the evidence",
 }) {
   return h(
     "header",
     { className: signedOut ? "site-header signed-out-header" : "site-header" },
-    h(Brand),
+    h(Brand, { brandTitle, brandSubtitle }),
     !signedOut && h(SiteNavigation, { active, conversations }),
     h(
       "div",
@@ -78,14 +79,14 @@ export function SiteHeader({
   );
 }
 
-export function SiteFooter({ signedOut = false }) {
+export function SiteFooter({ signedOut = false, brandTitle = "Agent Wiki" }) {
   return h(
     "footer",
     { className: "site-footer" },
     h(
       "span",
       { className: "footer-links" },
-      "Agent Wiki",
+      brandTitle,
       !signedOut && " · ",
       !signedOut &&
         h("a", { href: "/api/articles/authoring.json" }, "Agent API"),

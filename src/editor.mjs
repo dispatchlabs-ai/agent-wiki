@@ -194,9 +194,14 @@ export function saveGitEdits(
       );
       if (
         body === current.body &&
-        ["title", "description", "topic", "related", "questions"].every(
-          (field) => u[field] === undefined,
-        )
+        [
+          "title",
+          "description",
+          "topic",
+          "related",
+          "questions",
+          "aliases",
+        ].every((field) => u[field] === undefined)
       )
         throw new WikiError("EDIT_NO_CHANGE", "The edit changes nothing");
       u = {
@@ -217,7 +222,7 @@ export function saveGitEdits(
       )
         throw new WikiError("INVALID_EDIT", `Invalid ${field}`);
     }
-    for (const field of ["related", "questions"]) {
+    for (const field of ["related", "questions", "aliases"]) {
       if (
         u[field] !== undefined &&
         (!Array.isArray(u[field]) ||
@@ -249,6 +254,11 @@ export function saveGitEdits(
       summary: u.summary,
       related: u.related ?? current?.related ?? [],
       questions: u.questions ?? current?.questions ?? [],
+      ...(u.aliases !== undefined
+        ? { aliases: u.aliases }
+        : current?.aliases?.length
+          ? { aliases: current.aliases }
+          : {}),
     });
     if (u.evidence !== undefined)
       metadata.evidence = u.evidence.length ? verified.get(u.id).records : [];
@@ -332,12 +342,21 @@ export function saveGitEdits(
       ...flags,
     });
   }
+  const preExistingBroken = new Set(
+    (wiki.warnings || [])
+      .filter((w) => w.kind === "broken-link")
+      .map((w) => `${w.article}->${w.target}`),
+  );
+  const touched = new Set(saved.map((entry) => entry.id));
   for (const p of proposed.values())
     for (const target of [
       ...(wiki.linkCache.get(p.blob) || references(p.body)),
       ...p.related,
     ])
-      if (!proposed.has(target))
+      if (
+        !proposed.has(target) &&
+        (touched.has(p.id) || !preExistingBroken.has(`${p.id}->${target}`))
+      )
         throw new WikiError(
           "INVALID_EDIT",
           `Broken article link: ${p.id} -> ${target}`,
@@ -372,6 +391,23 @@ export class GitEditor {
     this.control = null;
     this.agents = null;
     this.snapshot = null;
+    this.pushRetryTimer = null;
+  }
+
+  #schedulePushRetry() {
+    if (!this.options.push || this.pushRetryTimer) return;
+    this.pushRetryTimer = setTimeout(() => {
+      this.pushRetryTimer = null;
+      try {
+        git(this.repo, ["push", "origin", "main"], { timeout: 15000 });
+      } catch (pushError) {
+        console.error(
+          "Wiki background git push retry failed:",
+          pushError?.message || pushError,
+        );
+      }
+    }, 15000);
+    this.pushRetryTimer.unref();
   }
 
   async save(
@@ -462,10 +498,15 @@ export class GitEditor {
         // the local durable commit disappear or creates a duplicate revision.
         try {
           if (this.options.push)
-            git(repo, ["push", "origin", "main"], { timeout: 30000 });
+            git(repo, ["push", "origin", "main"], { timeout: 8000 });
           result.remote = this.options.push ? "pushed" : "not-requested";
-        } catch {
+        } catch (pushError) {
+          console.error(
+            "Wiki git push failed:",
+            pushError?.message || pushError,
+          );
           result.remote = "push-failed";
+          this.#schedulePushRetry();
         }
         return result;
       },
@@ -474,6 +515,10 @@ export class GitEditor {
   }
 
   close() {
+    if (this.pushRetryTimer) {
+      clearTimeout(this.pushRetryTimer);
+      this.pushRetryTimer = null;
+    }
     this.control?.close();
     this.control = this.agents = this.snapshot = null;
   }

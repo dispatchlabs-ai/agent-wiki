@@ -54,7 +54,9 @@ function RoleOptions({ human = false }) {
 export function AccessApp({ initial }) {
   const [data, setData] = useState(initial);
   const [view, setView] = useState(
-    location.hash === "#agents" ? "agents" : "people",
+    ["#agents", "#groups", "#connections"].includes(location.hash)
+      ? location.hash.slice(1)
+      : "people",
   );
   const [selectedId, setSelectedId] = useState(initial.agents[0]?.id);
   const [query, setQuery] = useState("");
@@ -167,7 +169,13 @@ export function AccessApp({ initial }) {
       >
         <Tabs.List aria-label="Access directory">
           <Tabs.Tab value="people">People</Tabs.Tab>
+          <Tabs.Tab value="groups">Groups</Tabs.Tab>
           <Tabs.Tab value="agents">Agents</Tabs.Tab>
+          <Tabs.Tab value="connections">
+            Connections{" "}
+            {(data.connections || []).length > 0 &&
+              `(${data.connections.length})`}
+          </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="people">
           {data.localLogin && (
@@ -225,14 +233,20 @@ export function AccessApp({ initial }) {
                 }}
               >
                 <div className="access-person">
-                  <strong>{p.name}</strong>
+                  <strong>
+                    {p.name}
+                    {!p.active && <small> (disabled)</small>}
+                  </strong>
                   <small>
-                    {p.email
+                    {p.issuer === "urn:agentic-wiki:local"
                       ? `Wiki account · ${p.email}${p.local_ready ? "" : " · awaiting setup"}`
-                      : `${provider(p)} · ${p.subject || p.id}`}
+                      : `${provider(p)} · ${p.email || p.subject || p.id}`}
+                    {p.effectiveRole && p.effectiveRole !== p.role
+                      ? ` · Effective: ${roles[p.effectiveRole]}`
+                      : ""}
                   </small>
                 </div>
-                <fieldset disabled={busy}>
+                <fieldset disabled={busy || !p.active}>
                   <select
                     key={p.role || "none"}
                     name="role"
@@ -243,10 +257,166 @@ export function AccessApp({ initial }) {
                   </select>
                   <Button type="submit">Save access</Button>
                 </fieldset>
+                <Button
+                  variant={p.active ? "danger" : "secondary"}
+                  disabled={busy}
+                  onClick={() =>
+                    mutate(
+                      "/api/access/principals",
+                      { principal: p.id, active: !p.active },
+                      {
+                        message: p.active
+                          ? `${p.name} disabled and active sessions/connections revoked.`
+                          : `${p.name} re-enabled.`,
+                      },
+                    )
+                  }
+                >
+                  {p.active ? "Disable" : "Re-enable"}
+                </Button>
                 <span role="status">{savedPerson === p.id ? "Saved" : ""}</span>
               </form>
             ))}
           </div>
+        </Tabs.Panel>
+        <Tabs.Panel value="groups">
+          <section aria-label="Access groups">
+            <form
+              onSubmit={async (event) => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const f = Object.fromEntries(new FormData(form));
+                if (
+                  await mutate(
+                    "/api/access/groups",
+                    { action: "create", name: f.name, role: f.role || null },
+                    { message: "Group created." },
+                  )
+                )
+                  form.reset();
+              }}
+            >
+              <fieldset disabled={busy}>
+                <Field label="New group name">
+                  <input
+                    name="name"
+                    required
+                    maxLength={100}
+                    placeholder="e.g. Engineering"
+                  />
+                </Field>
+                <Field label="Wiki access">
+                  <select name="role" defaultValue="reader">
+                    <RoleOptions human />
+                  </select>
+                </Field>
+                <Button type="submit" variant="primary">
+                  Create group
+                </Button>
+              </fieldset>
+            </form>
+            {(data.groups || []).map((g) => (
+              <section key={g.id} className="entry">
+                <h3>{g.name}</h3>
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    mutate(
+                      "/api/access/groups",
+                      {
+                        action: "role",
+                        group: g.id,
+                        role:
+                          new FormData(event.currentTarget).get("role") || null,
+                      },
+                      { message: `Updated ${g.name} role.` },
+                    );
+                  }}
+                >
+                  <fieldset disabled={busy}>
+                    <select
+                      key={g.role || "none"}
+                      name="role"
+                      defaultValue={g.role || ""}
+                    >
+                      <RoleOptions human />
+                    </select>
+                    <Button type="submit">Save role</Button>
+                    <Button
+                      variant="danger"
+                      onClick={() =>
+                        mutate(
+                          "/api/access/groups",
+                          { action: "delete", group: g.id },
+                          { message: `Deleted ${g.name}.` },
+                        )
+                      }
+                    >
+                      Delete group
+                    </Button>
+                  </fieldset>
+                </form>
+                <ul className="access-grants">
+                  {g.members.map((memberId) => {
+                    const member = people.find((p) => p.id === memberId);
+                    return (
+                      <li key={memberId}>
+                        <span>{member ? member.name : memberId}</span>
+                        <Button
+                          disabled={busy}
+                          onClick={() =>
+                            mutate("/api/access/groups", {
+                              action: "member",
+                              group: g.id,
+                              principal: memberId,
+                              member: false,
+                            })
+                          }
+                        >
+                          Remove
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const principal = new FormData(event.currentTarget).get(
+                      "principal",
+                    );
+                    if (principal)
+                      mutate("/api/access/groups", {
+                        action: "member",
+                        group: g.id,
+                        principal,
+                        member: true,
+                      });
+                  }}
+                >
+                  <fieldset disabled={busy}>
+                    <select name="principal" required defaultValue="">
+                      <option value="" disabled>
+                        Add member…
+                      </option>
+                      {people
+                        .filter((p) => p.active && !g.members.includes(p.id))
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                            {p.email ? ` (${p.email})` : ""}
+                          </option>
+                        ))}
+                    </select>
+                    <Button type="submit">Add member</Button>
+                  </fieldset>
+                </form>
+              </section>
+            ))}
+            {!(data.groups || []).length && (
+              <p className="access-empty">No groups have been created.</p>
+            )}
+          </section>
         </Tabs.Panel>
         <Tabs.Panel value="agents">
           <div className="access-layout">
@@ -441,6 +611,50 @@ export function AccessApp({ initial }) {
               </aside>
             )}
           </div>
+        </Tabs.Panel>
+        <Tabs.Panel value="connections">
+          <section aria-label="Active remote MCP connections">
+            {(data.connections || []).length ? (
+              <table className="access-agent-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Person</th>
+                    <th scope="col">Agent</th>
+                    <th scope="col">Client</th>
+                    <th scope="col">Scopes</th>
+                    <th scope="col">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.connections.map((c) => (
+                    <tr key={c.id}>
+                      <td>{c.person_name}</td>
+                      <td>{c.agent_name}</td>
+                      <td>{c.client}</td>
+                      <td>{(c.scope || []).join(" ")}</td>
+                      <td>
+                        <Button
+                          variant="danger"
+                          disabled={busy}
+                          onClick={() =>
+                            mutate(
+                              "/api/access/connections",
+                              { connection: c.id },
+                              { message: "Connection disconnected." },
+                            )
+                          }
+                        >
+                          Disconnect
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="access-empty">No active remote MCP connections.</p>
+            )}
+          </section>
         </Tabs.Panel>
       </Tabs.Root>
       {!dialog && error && (

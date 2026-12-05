@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 import { sections } from "./markdown-structure.mjs";
 import { references } from "./wiki.mjs";
 
-const SCHEMA = "markdown-sections-v4";
+const SCHEMA = "markdown-sections-v5";
 export class WikiSearch {
   #results = new Map();
   #resultBytes = 0;
@@ -17,23 +17,39 @@ export class WikiSearch {
     this.db = new DatabaseSync(filename);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;
       CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-      CREATE TABLE IF NOT EXISTS pages(id TEXT PRIMARY KEY, blob TEXT, title TEXT, description TEXT, topic TEXT);
+      CREATE TABLE IF NOT EXISTS pages(id TEXT PRIMARY KEY, blob TEXT, title TEXT, description TEXT, topic TEXT, updated_at TEXT NOT NULL DEFAULT '');
       CREATE TABLE IF NOT EXISTS links(source TEXT, target TEXT, PRIMARY KEY(source,target));
       CREATE INDEX IF NOT EXISTS incoming ON links(target);
       CREATE TABLE IF NOT EXISTS passage_map(article TEXT, passage INTEGER PRIMARY KEY);
       CREATE INDEX IF NOT EXISTS article_passages ON passage_map(article);
-      CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(article UNINDEXED, anchor UNINDEXED, states UNINDEXED, title, aliases, heading, body, tokenize='unicode61', prefix='2 3 4');`);
+      CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(article UNINDEXED, anchor UNINDEXED, states UNINDEXED, title, aliases, heading, body, tokenize='porter unicode61', prefix='2 3 4');
+      CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(article UNINDEXED, title, aliases, description, body, tokenize='porter unicode61', prefix='2 3 4');`);
     if (
       this.db.prepare("SELECT value FROM meta WHERE key='schema'").get()
         ?.value !== SCHEMA
     ) {
-      this.db.exec(
-        "DELETE FROM pages; DELETE FROM passages; DELETE FROM passage_map; DELETE FROM links; DELETE FROM meta;",
-      );
+      this.db.exec(`
+        DROP TABLE IF EXISTS passages;
+        DROP TABLE IF EXISTS articles_fts;
+        DROP TABLE IF EXISTS pages;
+        DROP TABLE IF EXISTS passage_map;
+        DROP TABLE IF EXISTS links;
+        DELETE FROM meta;
+        CREATE TABLE pages(id TEXT PRIMARY KEY, blob TEXT, title TEXT, description TEXT, topic TEXT, updated_at TEXT NOT NULL DEFAULT '');
+        CREATE TABLE links(source TEXT, target TEXT, PRIMARY KEY(source,target));
+        CREATE INDEX incoming ON links(target);
+        CREATE TABLE passage_map(article TEXT, passage INTEGER PRIMARY KEY);
+        CREATE INDEX article_passages ON passage_map(article);
+        CREATE VIRTUAL TABLE passages USING fts5(article UNINDEXED, anchor UNINDEXED, states UNINDEXED, title, aliases, heading, body, tokenize='porter unicode61', prefix='2 3 4');
+        CREATE VIRTUAL TABLE articles_fts USING fts5(article UNINDEXED, title, aliases, description, body, tokenize='porter unicode61', prefix='2 3 4');
+      `);
       this.db.prepare("INSERT INTO meta VALUES('schema',?)").run(SCHEMA);
     }
     this.snippets = this.db.prepare(
       "SELECT snippet(passages,6,'','',' … ',30) AS snippet FROM passages WHERE passages MATCH ? AND rowid=?",
+    );
+    this.articleSnippets = this.db.prepare(
+      "SELECT snippet(articles_fts,4,'','',' … ',30) AS snippet FROM articles_fts WHERE articles_fts MATCH ? AND rowid=?",
     );
     this.revision = this.db.prepare(
       "SELECT value FROM meta WHERE key='commit'",
@@ -81,6 +97,7 @@ export class WikiSearch {
             "DELETE FROM passages WHERE rowid IN (SELECT passage FROM passage_map WHERE article=?)",
           )
           .run(id);
+        this.db.prepare("DELETE FROM articles_fts WHERE article=?").run(id);
         this.db.prepare("DELETE FROM passage_map WHERE article=?").run(id);
         this.db.prepare("DELETE FROM links WHERE source=?").run(id);
         this.db.prepare("DELETE FROM pages WHERE id=?").run(id);
@@ -93,11 +110,25 @@ export class WikiSearch {
       for (const p of wiki.pages.values()) {
         if (prior.get(p.id) === p.blob) continue;
         if (prior.has(p.id)) remove(p.id);
+        const updatedAt =
+          wiki.fileInfo?.get(p.id)?.created_at || p.updated || "";
         this.db
-          .prepare("INSERT INTO pages VALUES(?,?,?,?,?)")
-          .run(p.id, p.blob, p.title, p.description, p.topic);
+          .prepare("INSERT INTO pages VALUES(?,?,?,?,?,?)")
+          .run(p.id, p.blob, p.title, p.description, p.topic, updatedAt);
         const extracted = sections(p.body);
         extracted[0].body = p.description + "\n" + extracted[0].body;
+        const fullText = extracted
+          .map((s) => (s.anchor ? `${s.heading}\n${s.body}` : s.body))
+          .join("\n");
+        this.db
+          .prepare("INSERT INTO articles_fts VALUES(?,?,?,?,?)")
+          .run(
+            p.id,
+            p.title,
+            (p.aliases || []).join(" "),
+            p.description,
+            fullText,
+          );
         for (const s of extracted) {
           const inserted = this.db
             .prepare("INSERT INTO passages VALUES(?,?,?,?,?,?,?)")
@@ -149,8 +180,25 @@ export class WikiSearch {
       this.db.exec("ROLLBACK");
     }
   }
-  #search(query, { topic = "", state = "", limit = 20, offset = 0 } = {}) {
+  #search(
+    query,
+    {
+      topic = "",
+      state = "",
+      sort = "",
+      updated_before = "",
+      updated_after = "",
+      limit = 20,
+      offset = 0,
+    } = {},
+  ) {
     const start = performance.now();
+    const validDateFilter = (value) =>
+      !value ||
+      (typeof value === "string" &&
+        /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(
+          value,
+        ));
     if (
       typeof query !== "string" ||
       query.length > 300 ||
@@ -160,16 +208,22 @@ export class WikiSearch {
       !Number.isInteger(offset) ||
       offset < 0 ||
       offset > 10000 ||
-      !["", "wip", "pending", "done"].includes(state)
+      !["", "wip", "pending", "done"].includes(state) ||
+      !["", "relevance", "updated"].includes(sort) ||
+      !validDateFilter(updated_before) ||
+      !validDateFilter(updated_after)
     )
       throw Error("Invalid search");
     // Treat user text as literal terms, never SQL or raw FTS operators. Prefix
     // matching supports incremental typing. Exact phrases use double quotes.
-    const terms = query.match(/"[^"]+"|[\p{L}\p{N}_-]+/gu) || [];
+    const rawTerms = query.match(/"[^"]+"|[\p{L}\p{N}_-]+/gu) || [];
+    const terms = rawTerms.filter((t) => /[\p{L}\p{N}]/u.test(t));
     if (terms.length > 30) throw Error("Too many search terms");
-    const match = terms
-      .map((t) => (t.startsWith('"') ? t : `"${t}"*`))
-      .join(" AND ");
+    const exprs = terms.map((t) =>
+      t.startsWith('"') ? `"${t.slice(1, -1).replaceAll('"', "")}"` : `"${t}"*`,
+    );
+    const andMatch = exprs.join(" AND ");
+    const orMatch = exprs.length > 1 ? exprs.join(" OR ") : "";
     // The commit is read inside this query's pinned snapshot, including for
     // standalone readers. Never reuse results from a newer or older index.
     const commit = this.revision.get()?.value;
@@ -180,7 +234,16 @@ export class WikiSearch {
     }
     const key =
       commit && typeof topic === "string"
-        ? JSON.stringify([query, topic, state, limit, offset])
+        ? JSON.stringify([
+            query,
+            topic,
+            state,
+            sort,
+            updated_before,
+            updated_after,
+            limit,
+            offset,
+          ])
         : null;
     const cached = key && this.#results.get(key);
     const copy = (result) => ({
@@ -193,50 +256,141 @@ export class WikiSearch {
       this.#results.set(key, cached);
       return copy(cached.result);
     }
-    let rows;
-    if (match) {
-      rows = this.db
+    const queryCandidates = (match) => {
+      const passageRows = this.db
         .prepare(
           `SELECT article AS id, anchor, heading, passages.rowid AS passage,
-          rank AS score, p.title,p.description,p.topic
+          rank AS score, p.title, p.description, p.topic, p.updated_at
         FROM passages JOIN pages p ON p.id=passages.article
-        WHERE passages MATCH ? AND rank MATCH 'bm25(0,0,0,12,10,5,1)' AND (?='' OR p.topic=?) AND (?='' OR instr(passages.states,?)>0)
+        WHERE passages MATCH ? AND rank MATCH 'bm25(0,0,0,12,10,5,1)'
+          AND (?='' OR p.topic=?)
+          AND (?='' OR instr(passages.states,?)>0)
+          AND (?='' OR p.updated_at < ?)
+          AND (?='' OR p.updated_at >= ?)
+        ORDER BY rank LIMIT 800`,
+        )
+        .all(
+          match,
+          topic,
+          topic,
+          state,
+          state,
+          updated_before,
+          updated_before,
+          updated_after,
+          updated_after,
+        );
+      const unique = new Map();
+      for (const row of passageRows)
+        if (!unique.has(row.id))
+          unique.set(row.id, { ...row, source: "passage", match });
+      // Also query whole-article FTS so queries spanning multiple sections match.
+      const articleRows = this.db
+        .prepare(
+          `SELECT article AS id, '' AS anchor, 'Overview' AS heading,
+          articles_fts.rowid AS article_rowid,
+          rank AS score, p.title, p.description, p.topic, p.updated_at
+        FROM articles_fts JOIN pages p ON p.id=articles_fts.article
+        WHERE articles_fts MATCH ? AND rank MATCH 'bm25(0,12,10,4,1)'
+          AND (?='' OR p.topic=?)
+          AND (?='' OR EXISTS(SELECT 1 FROM passages WHERE article=p.id AND instr(states,?)>0))
+          AND (?='' OR p.updated_at < ?)
+          AND (?='' OR p.updated_at >= ?)
         ORDER BY rank LIMIT 400`,
         )
-        .all(match, topic, topic, state, state);
+        .all(
+          match,
+          topic,
+          topic,
+          state,
+          state,
+          updated_before,
+          updated_before,
+          updated_after,
+          updated_after,
+        );
+      for (const row of articleRows) {
+        if (!unique.has(row.id))
+          unique.set(row.id, { ...row, source: "article", match });
+      }
+      return [...unique.values()];
+    };
+    let all;
+    let relaxed = false;
+    let truncated = false;
+    if (andMatch) {
+      all = queryCandidates(andMatch);
+      if (!all.length && orMatch) {
+        all = queryCandidates(orMatch);
+        relaxed = all.length > 0;
+      }
+      truncated = all.length >= 400;
       const title = query.trim().toLowerCase();
-      rows.sort(
-        (a, b) =>
+      all.sort((a, b) => {
+        if (sort === "updated")
+          return (
+            String(b.updated_at || "").localeCompare(
+              String(a.updated_at || ""),
+            ) || Number(a.score) - Number(b.score)
+          );
+        return (
           Number(String(b.title).toLowerCase() === title) -
             Number(String(a.title).toLowerCase() === title) ||
-          Number(a.score) - Number(b.score),
-      );
+          Number(a.score) - Number(b.score)
+        );
+      });
     } else {
-      rows = this.db
+      const orderBy =
+        sort === "updated" ? "p.updated_at DESC, p.title ASC" : "p.title ASC";
+      const rows = this.db
         .prepare(
-          `SELECT p.id,'' AS anchor,'Overview' AS heading,p.description AS snippet,p.title,p.description,p.topic,0 AS score
-        FROM pages p WHERE (?='' OR p.topic=?) AND (?='' OR EXISTS(SELECT 1 FROM passages WHERE article=p.id AND instr(states,?)>0)) ORDER BY title LIMIT 400`,
+          `SELECT p.id,'' AS anchor,'Overview' AS heading,p.description AS snippet,p.title,p.description,p.topic,p.updated_at,0 AS score
+        FROM pages p
+        WHERE (?='' OR p.topic=?)
+          AND (?='' OR EXISTS(SELECT 1 FROM passages WHERE article=p.id AND instr(states,?)>0))
+          AND (?='' OR p.updated_at < ?)
+          AND (?='' OR p.updated_at >= ?)
+        ORDER BY ${orderBy} LIMIT 400`,
         )
-        .all(topic, topic, state, state);
+        .all(
+          topic,
+          topic,
+          state,
+          state,
+          updated_before,
+          updated_before,
+          updated_after,
+          updated_after,
+        );
+      all = rows;
+      truncated = rows.length === 400;
     }
-    const unique = new Map();
-    for (const row of rows) if (!unique.has(row.id)) unique.set(row.id, row);
-    const all = [...unique.values()];
     // Keep the same ranked candidates and winning passage for each article.
     // Extract snippets only for the requested page, on this same WAL snapshot.
     const articles = all
       .slice(offset, offset + limit)
-      .map(({ passage, ...row }) => ({
+      .map(({ passage, article_rowid, source, match, ...row }) => ({
         ...row,
         // Bind the FTS rowid as INTEGER; JavaScript numbers bind as REAL.
-        ...(match
-          ? { snippet: this.snippets.get(match, BigInt(passage)).snippet }
-          : {}),
+        ...(source === "passage"
+          ? {
+              snippet:
+                this.snippets.get(match, BigInt(passage))?.snippet ||
+                row.description,
+            }
+          : source === "article"
+            ? {
+                snippet:
+                  this.articleSnippets.get(match, BigInt(article_rowid))
+                    ?.snippet || row.description,
+              }
+            : {}),
         url: `/wiki/${row.id}/${row.anchor ? "#" + row.anchor : ""}`,
       }));
     const result = {
       total: all.length,
-      truncated: rows.length === 400,
+      truncated,
+      ...(relaxed ? { relaxed: true } : {}),
       nextOffset: offset + limit < all.length ? offset + limit : null,
       articles,
     };

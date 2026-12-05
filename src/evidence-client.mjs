@@ -15,7 +15,15 @@ export class EvidenceClient {
       throw Error("Invalid evidence service URL");
   }
   async response(route, params = {}, headers = {}, timeout = 120000) {
+    if (
+      typeof route !== "string" ||
+      route.startsWith("/") ||
+      route.split("/").some((segment) => segment === "." || segment === "..")
+    )
+      throw new WikiError("NOT_FOUND", "Not found", 404);
     const url = new URL(route, this.base);
+    if (url.origin !== this.base.origin || !url.href.startsWith(this.base.href))
+      throw new WikiError("NOT_FOUND", "Not found", 404);
     for (const [key, value] of Object.entries(params))
       if (value !== undefined && value !== null && value !== "")
         url.searchParams.set(key, String(value));

@@ -508,8 +508,9 @@ export class AgentStore {
   authorize(runId, space, action) {
     return this.#authorizeRun(this.run(runId), space, action);
   }
-  #authorizeRun(r, space, action) {
+  #authorizeRun(r, space, action, humanBound = null) {
     if (!permits(r.scope, space, action)) fail();
+    if (humanBound && !this.hasSpace(humanBound, space, action)) fail();
     if (r.mode === "delegated") {
       const d = this.delegation(r.delegation, r.agent);
       if (
@@ -742,6 +743,7 @@ export class AgentStore {
     const { authorization: enrollment } = this.#keyRecord(r.agent, row.kid);
     return {
       run: r,
+      humanBound: null,
       actor: {
         ...(enrollment.expires === null ? { credential: row.kid } : {}),
         id: r.agent,
@@ -772,6 +774,7 @@ export class AgentStore {
     if (r.agent !== row.agent || r.initiator !== row.principal) fail();
     return {
       run: r,
+      humanBound: row.principal,
       actor: {
         id: r.agent,
         kind: "agent",
@@ -786,20 +789,20 @@ export class AgentStore {
     };
   }
   requireToken(token, audience, space, action) {
-    const { actor, run } = this.#authenticate(token, audience);
+    const { actor, run, humanBound } = this.#authenticate(token, audience);
     if (!permits(actor.scope, space, action)) fail();
-    this.#authorizeRun(run, space, action);
+    this.#authorizeRun(run, space, action, humanBound);
     return actor;
   }
   /** Evaluate admission capabilities together; never retain them across phases. */
   inspectToken(token, audience, space) {
-    const { actor, run } = this.#authenticate(token, audience);
+    const { actor, run, humanBound } = this.#authenticate(token, audience);
     const permissions = {};
     for (const action of actions) {
       permissions[action] = false;
       if (!permits(actor.scope, space, action)) continue;
       try {
-        this.#authorizeRun(run, space, action);
+        this.#authorizeRun(run, space, action, humanBound);
         permissions[action] = true;
       } catch {
         // A missing optional capability must not reject the authenticated actor.

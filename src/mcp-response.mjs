@@ -21,7 +21,13 @@ export class McpApiClient {
   }
 
   /** @param {string} route @param {any} [draft] @param {AbortSignal} [signal] */
-  async request(route, draft, signal, identityHeaders = {}) {
+  async request(
+    route,
+    draft,
+    signal,
+    identityHeaders = {},
+    { maxBytes = MCP_INLINE_BYTES } = {},
+  ) {
     const cancelled = () =>
       new WikiError(
         "MCP_CANCELLED",
@@ -38,8 +44,14 @@ export class McpApiClient {
       throw new Error("Wiki is not listening");
     return new Promise((resolve, reject) => {
       let finished = false;
+      const hostname =
+        address.address === "0.0.0.0" || address.address === ""
+          ? "127.0.0.1"
+          : address.address === "::"
+            ? "::1"
+            : address.address;
       const upstream = http.request({
-        hostname: "127.0.0.1",
+        hostname,
         port: address.port,
         path: route,
         method: draft ? "POST" : "GET",
@@ -102,14 +114,14 @@ export class McpApiClient {
             );
         };
         response.on("error", (error) => finish(error));
-        if (Number(response.headers["content-length"]) > MCP_INLINE_BYTES) {
+        if (Number(response.headers["content-length"]) > maxBytes) {
           oversized();
           return;
         }
         response.on("data", (chunk) => {
           if (finished) return;
           size += chunk.length;
-          if (size > MCP_INLINE_BYTES) return oversized();
+          if (size > maxBytes) return oversized();
           chunks.push(chunk);
         });
         response.on("end", () => {

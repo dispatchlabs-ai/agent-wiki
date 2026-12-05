@@ -37,7 +37,8 @@ export class ControlStore {
       CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY, name TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS organization_members(organization TEXT REFERENCES organizations(id), principal TEXT REFERENCES principals(id), PRIMARY KEY(organization,principal));
       CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY, organization TEXT NOT NULL REFERENCES organizations(id), name TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS group_members(group_id TEXT REFERENCES groups(id), principal TEXT REFERENCES principals(id), PRIMARY KEY(group_id,principal));
+      CREATE TABLE IF NOT EXISTS group_members(group_id TEXT REFERENCES groups(id) ON DELETE CASCADE, principal TEXT REFERENCES principals(id), PRIMARY KEY(group_id,principal));
+      CREATE TABLE IF NOT EXISTS group_grants(space TEXT REFERENCES spaces(id), group_id TEXT REFERENCES groups(id) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('reader','editor','manager')), PRIMARY KEY(space,group_id));
       CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, organization TEXT NOT NULL REFERENCES organizations(id));
       CREATE TABLE IF NOT EXISTS grants(space TEXT REFERENCES spaces(id), principal TEXT REFERENCES principals(id), role TEXT NOT NULL CHECK(role IN ('reader','editor','manager')), PRIMARY KEY(space,principal));
       CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, principal TEXT NOT NULL REFERENCES principals(id), csrf TEXT NOT NULL, expires INTEGER NOT NULL);
@@ -49,6 +50,12 @@ export class ControlStore {
       CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, time TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL);
     `);
     installMfaSchema(this.db);
+    const identityColumns = this.db
+      .prepare("PRAGMA table_info(identities)")
+      .all()
+      .map((column) => column.name);
+    if (!identityColumns.includes("email"))
+      this.db.exec("ALTER TABLE identities ADD COLUMN email TEXT");
   }
   /** Reuse fixed parameterized SQL, never authorization results or bound values. */
   prepare(sql) {
@@ -111,8 +118,10 @@ export class ControlStore {
         .prepare("INSERT INTO principals(id,kind,name) VALUES (?,'human',?)")
         .run(id, name);
       this.db
-        .prepare("INSERT INTO identities VALUES (?,?,?)")
-        .run(issuer, subject, id);
+        .prepare(
+          "INSERT INTO identities(issuer,subject,principal,email) VALUES (?,?,?,?)",
+        )
+        .run(issuer, subject, id, localAccount || null);
       this.db
         .prepare("INSERT INTO organizations VALUES (?,?)")
         .run("default", organization);
@@ -136,10 +145,35 @@ export class ControlStore {
       )
       .get(issuer, subject);
   }
-  enroll({ issuer, subject, name }, { reader = false } = {}) {
+  enroll({ issuer, subject, name, email = null }, { reader = false } = {}) {
+    const cleanName = String(name || "Wiki reader").slice(0, 200);
+    const cleanEmail =
+      typeof email === "string" && email.trim()
+        ? email.trim().toLowerCase().slice(0, 254)
+        : null;
     return this.transaction(() => {
       const existing = this.identity(issuer, subject);
-      if (existing) return existing;
+      if (existing) {
+        if (cleanName && existing.name !== cleanName) {
+          this.db
+            .prepare("UPDATE principals SET name=? WHERE id=?")
+            .run(cleanName, existing.id);
+          existing.name = cleanName;
+        }
+        if (cleanEmail) {
+          this.db
+            .prepare(
+              "UPDATE identities SET email=? WHERE issuer=? AND subject=?",
+            )
+            .run(cleanEmail, issuer, subject);
+        }
+        this.db
+          .prepare(
+            "INSERT OR IGNORE INTO organization_members VALUES ('default',?)",
+          )
+          .run(existing.id);
+        return existing;
+      }
       if (
         this.db
           .prepare("SELECT 1 FROM identities WHERE issuer=? AND subject=?")
@@ -149,10 +183,17 @@ export class ControlStore {
       const id = randomUUID();
       this.db
         .prepare("INSERT INTO principals(id,kind,name) VALUES (?,'human',?)")
-        .run(id, name.slice(0, 200));
+        .run(id, cleanName);
       this.db
-        .prepare("INSERT INTO identities VALUES (?,?,?)")
-        .run(issuer, subject, id);
+        .prepare(
+          "INSERT INTO identities(issuer,subject,principal,email) VALUES (?,?,?,?)",
+        )
+        .run(issuer, subject, id, cleanEmail);
+      this.db
+        .prepare(
+          "INSERT OR IGNORE INTO organization_members VALUES ('default',?)",
+        )
+        .run(id);
       // Only first enrollment can use the operator's reader policy. Returning
       // identities retain explicit grants and revocations, even after logout.
       if (reader === true) {
@@ -161,9 +202,9 @@ export class ControlStore {
           .run(id);
         this.db
           .prepare("INSERT INTO audit(actor,action,target) VALUES (?,?,?)")
-          .run("system:google-workspace", "enroll:reader", id);
+          .run("system:oidc", "enroll:reader", id);
       }
-      return { id, name, kind: "human", active: 1 };
+      return { id, name: cleanName, kind: "human", active: 1 };
     });
   }
   installLocal(principal, email) {
@@ -207,8 +248,15 @@ export class ControlStore {
         .prepare("INSERT INTO principals(id,kind,name) VALUES (?,'human',?)")
         .run(id, name.trim());
       this.db
-        .prepare("INSERT INTO identities VALUES (?,?,?)")
-        .run(LOCAL_ISSUER, id, id);
+        .prepare(
+          "INSERT INTO identities(issuer,subject,principal,email) VALUES (?,?,?,?)",
+        )
+        .run(LOCAL_ISSUER, id, id, email);
+      this.db
+        .prepare(
+          "INSERT OR IGNORE INTO organization_members VALUES ('default',?)",
+        )
+        .run(id);
       const invite = this.installLocal(id, email);
       this.db
         .prepare("INSERT INTO audit(actor,action,target) VALUES (?,?,?)")
@@ -327,15 +375,16 @@ export class ControlStore {
     const key = digest(identity),
       now = Date.now();
     this.db.prepare("DELETE FROM login_limits WHERE expires<=?").run(now);
-    if (
-      Number(this.db.prepare("SELECT count(*) n FROM login_limits").get().n) >=
-      10000
-    )
-      throw new WikiError(
-        "AUTH_BUSY",
-        "Sign-in is busy. Try again shortly.",
-        429,
-      );
+    const total = Number(
+      this.db.prepare("SELECT count(*) n FROM login_limits").get().n,
+    );
+    if (total >= 10000) {
+      this.db
+        .prepare(
+          "DELETE FROM login_limits WHERE key IN (SELECT key FROM login_limits ORDER BY expires ASC LIMIT ?)",
+        )
+        .run(total - 9500);
+    }
     const row = this.db
       .prepare(
         "INSERT INTO login_limits VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET attempts=attempts+1 RETURNING attempts",
@@ -394,10 +443,45 @@ export class ControlStore {
       this.db.prepare("DELETE FROM sessions WHERE hash=?").run(digest(token));
   }
   role(principal, space = "default") {
+    const rank = this.prepare(
+      `SELECT MAX(r) AS rank FROM (
+        SELECT CASE g.role WHEN 'manager' THEN 3 WHEN 'editor' THEN 2 WHEN 'reader' THEN 1 ELSE 0 END AS r
+        FROM grants g JOIN principals p ON p.id=g.principal
+        WHERE g.space=? AND g.principal=? AND p.active=1
+        UNION ALL
+        SELECT CASE gg.role WHEN 'manager' THEN 3 WHEN 'editor' THEN 2 WHEN 'reader' THEN 1 ELSE 0 END AS r
+        FROM group_members gm
+        JOIN group_grants gg ON gg.group_id=gm.group_id
+        JOIN principals p ON p.id=gm.principal
+        WHERE gg.space=? AND gm.principal=? AND p.active=1 AND p.kind='human'
+      )`,
+    ).get(space, principal, space, principal)?.rank;
+    return { 1: "reader", 2: "editor", 3: "manager" }[Number(rank)] || null;
+  }
+  directRole(principal, space = "default") {
     return (
       this.prepare(
         "SELECT g.role FROM grants g JOIN principals p ON p.id=g.principal WHERE g.space=? AND g.principal=? AND p.active=1",
       ).get(space, principal)?.role || null
+    );
+  }
+  principalName(id) {
+    if (!id) return null;
+    return (
+      this.prepare("SELECT name FROM principals WHERE id=?").get(id)?.name ||
+      null
+    );
+  }
+  #activeManagers(space = "default") {
+    return Number(
+      this.db
+        .prepare(
+          `SELECT count(DISTINCT p.id) n FROM principals p WHERE p.active=1 AND p.kind='human' AND (
+            EXISTS(SELECT 1 FROM grants g WHERE g.space=? AND g.principal=p.id AND g.role='manager')
+            OR EXISTS(SELECT 1 FROM group_members gm JOIN group_grants gg ON gg.group_id=gm.group_id WHERE gg.space=? AND gm.principal=p.id AND gg.role='manager')
+          )`,
+        )
+        .get(space, space).n,
     );
   }
   require(principal, role = "reader") {
@@ -410,9 +494,203 @@ export class ControlStore {
   access() {
     return this.db
       .prepare(
-        "SELECT p.id,p.name,p.kind,i.issuer,i.subject,l.email,l.password IS NOT NULL AS local_ready,g.role FROM principals p LEFT JOIN identities i ON i.principal=p.id LEFT JOIN local_accounts l ON l.principal=p.id LEFT JOIN grants g ON g.principal=p.id AND g.space='default' WHERE p.active=1 ORDER BY p.name",
+        "SELECT p.id,p.name,p.kind,p.active,i.issuer,i.subject,COALESCE(l.email,i.email) AS email,l.password IS NOT NULL AS local_ready,g.role FROM principals p LEFT JOIN identities i ON i.principal=p.id LEFT JOIN local_accounts l ON l.principal=p.id LEFT JOIN grants g ON g.principal=p.id AND g.space='default' ORDER BY p.active DESC, p.name",
       )
-      .all();
+      .all()
+      .map((row) => ({
+        ...row,
+        effectiveRole: row.active ? this.role(row.id) : null,
+      }));
+  }
+  setActive(actor, principal, active) {
+    if (typeof active !== "boolean")
+      throw new WikiError("INVALID_REQUEST", "Specify active as boolean", 400);
+    return this.transaction(() => {
+      this.require(actor, "manager");
+      const target = this.db
+        .prepare("SELECT id,kind,active FROM principals WHERE id=?")
+        .get(principal);
+      if (!target) throw new WikiError("NOT_FOUND", "Not found", 404);
+      if (!active && target.id === actor)
+        throw new WikiError(
+          "SELF_DISABLE",
+          "You cannot disable your own account.",
+          409,
+        );
+      if (
+        !active &&
+        target.active &&
+        this.role(principal) === "manager" &&
+        this.#activeManagers() <= 1
+      )
+        throw new WikiError("LAST_MANAGER", "Keep at least one manager", 409);
+      this.db
+        .prepare("UPDATE principals SET active=? WHERE id=?")
+        .run(active ? 1 : 0, principal);
+      if (!active) {
+        this.db
+          .prepare("DELETE FROM sessions WHERE principal=?")
+          .run(principal);
+        this.db
+          .prepare("DELETE FROM mfa_sessions WHERE principal=?")
+          .run(principal);
+        this.db
+          .prepare("DELETE FROM mfa_pending WHERE principal=?")
+          .run(principal);
+        this.db
+          .prepare("DELETE FROM mfa_challenges WHERE principal=?")
+          .run(principal);
+        const tables = new Set(
+          this.db
+            .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+            .all()
+            .map((r) => r.name),
+        );
+        if (tables.has("remote_grants"))
+          this.db
+            .prepare(
+              "UPDATE remote_grants SET active=0 WHERE principal=? OR agent=?",
+            )
+            .run(principal, principal);
+        if (tables.has("agent_runs"))
+          this.db
+            .prepare(
+              "UPDATE agent_runs SET active=0 WHERE initiator=? OR agent=?",
+            )
+            .run(principal, principal);
+        if (tables.has("agent_delegations"))
+          this.db
+            .prepare(
+              "UPDATE agent_delegations SET active=0 WHERE subject=? OR agent=?",
+            )
+            .run(principal, principal);
+      }
+      this.db
+        .prepare("INSERT INTO audit(actor,action,target) VALUES (?,?,?)")
+        .run(
+          actor,
+          active ? "principal:enable" : "principal:disable",
+          principal,
+        );
+    });
+  }
+  groups() {
+    const members = new Map();
+    for (const row of this.db
+      .prepare("SELECT group_id,principal FROM group_members")
+      .all()) {
+      if (!members.has(row.group_id)) members.set(row.group_id, []);
+      members.get(row.group_id).push(row.principal);
+    }
+    return this.db
+      .prepare(
+        "SELECT g.id,g.name,gg.role FROM groups g LEFT JOIN group_grants gg ON gg.group_id=g.id AND gg.space='default' WHERE g.organization='default' ORDER BY g.name",
+      )
+      .all()
+      .map((group) => ({
+        ...group,
+        members: members.get(group.id) || [],
+      }));
+  }
+  createGroup(actor, name, role = null) {
+    if (typeof name !== "string" || !name.trim() || name.length > 100)
+      throw new WikiError(
+        "INVALID_GROUP",
+        "Enter a group name up to 100 characters.",
+        400,
+      );
+    if (![null, "reader", "editor", "manager"].includes(role))
+      throw new WikiError("INVALID_GRANT", "Invalid role", 400);
+    return this.transaction(() => {
+      this.require(actor, "manager");
+      const id = randomUUID();
+      this.db
+        .prepare("INSERT INTO groups VALUES (?,'default',?)")
+        .run(id, name.trim());
+      if (role)
+        this.db
+          .prepare("INSERT INTO group_grants VALUES ('default',?,?)")
+          .run(id, role);
+      this.db
+        .prepare("INSERT INTO audit(actor,action,target) VALUES (?,?,?)")
+        .run(actor, "group:create", id);
+      return { id, name: name.trim(), role, members: [] };
+    });
+  }
+  setGroupRole(actor, groupId, role) {
+    if (![null, "reader", "editor", "manager"].includes(role))
+      throw new WikiError("INVALID_GRANT", "Invalid role", 400);
+    return this.transaction(() => {
+      this.require(actor, "manager");
+      if (!this.db.prepare("SELECT 1 FROM groups WHERE id=?").get(groupId))
+        throw new WikiError("NOT_FOUND", "Not found", 404);
+      if (role)
+        this.db
+          .prepare(
+            "INSERT INTO group_grants VALUES ('default',?,?) ON CONFLICT(space,group_id) DO UPDATE SET role=excluded.role",
+          )
+          .run(groupId, role);
+      else
+        this.db
+          .prepare(
+            "DELETE FROM group_grants WHERE space='default' AND group_id=?",
+          )
+          .run(groupId);
+      if (this.#activeManagers() < 1)
+        throw new WikiError("LAST_MANAGER", "Keep at least one manager", 409);
+      this.db
+        .prepare("INSERT INTO audit(actor,action,target) VALUES (?,?,?)")
+        .run(actor, "group:role:" + String(role), groupId);
+    });
+  }
+  setGroupMember(actor, groupId, principal, member) {
+    if (typeof member !== "boolean")
+      throw new WikiError("INVALID_REQUEST", "Specify member as boolean", 400);
+    return this.transaction(() => {
+      this.require(actor, "manager");
+      if (!this.db.prepare("SELECT 1 FROM groups WHERE id=?").get(groupId))
+        throw new WikiError("NOT_FOUND", "Not found", 404);
+      const target = this.db
+        .prepare("SELECT kind FROM principals WHERE id=? AND active=1")
+        .get(principal);
+      if (!target || target.kind !== "human")
+        throw new WikiError("NOT_FOUND", "Not found", 404);
+      if (member)
+        this.db
+          .prepare("INSERT OR IGNORE INTO group_members VALUES (?,?)")
+          .run(groupId, principal);
+      else {
+        this.db
+          .prepare("DELETE FROM group_members WHERE group_id=? AND principal=?")
+          .run(groupId, principal);
+        if (this.#activeManagers() < 1)
+          throw new WikiError("LAST_MANAGER", "Keep at least one manager", 409);
+      }
+      this.db
+        .prepare("INSERT INTO audit(actor,action,target) VALUES (?,?,?)")
+        .run(
+          actor,
+          member ? "group:member:add" : "group:member:remove",
+          groupId + ":" + principal,
+        );
+    });
+  }
+  deleteGroup(actor, groupId) {
+    return this.transaction(() => {
+      this.require(actor, "manager");
+      if (!this.db.prepare("SELECT 1 FROM groups WHERE id=?").get(groupId))
+        throw new WikiError("NOT_FOUND", "Not found", 404);
+      this.db.prepare("DELETE FROM group_grants WHERE group_id=?").run(groupId);
+      this.db
+        .prepare("DELETE FROM group_members WHERE group_id=?")
+        .run(groupId);
+      this.db.prepare("DELETE FROM groups WHERE id=?").run(groupId);
+      if (this.#activeManagers() < 1)
+        throw new WikiError("LAST_MANAGER", "Keep at least one manager", 409);
+      this.db
+        .prepare("INSERT INTO audit(actor,action,target) VALUES (?,?,?)")
+        .run(actor, "group:delete", groupId);
+    });
   }
   grant(actor, principal, role) {
     if (![null, "reader", "editor", "manager"].includes(role))
@@ -429,18 +707,6 @@ export class ControlStore {
           "Agent grants may be reader or editor; account management requires a human",
           400,
         );
-      if (
-        this.role(principal) === "manager" &&
-        role !== "manager" &&
-        Number(
-          this.db
-            .prepare(
-              "SELECT count(*) n FROM grants g JOIN principals p ON p.id=g.principal WHERE g.role='manager' AND p.active=1",
-            )
-            .get().n,
-        ) <= 1
-      )
-        throw new WikiError("LAST_MANAGER", "Keep at least one manager", 409);
       if (role)
         this.db
           .prepare(
@@ -451,6 +717,8 @@ export class ControlStore {
         this.db
           .prepare("DELETE FROM grants WHERE space='default' AND principal=?")
           .run(principal);
+      if (this.#activeManagers() < 1)
+        throw new WikiError("LAST_MANAGER", "Keep at least one manager", 409);
       this.db
         .prepare("INSERT INTO audit(actor,action,target) VALUES (?,?,?)")
         .run(actor, "grant:" + String(role), principal);
@@ -458,10 +726,16 @@ export class ControlStore {
   }
   login(destination = "/") {
     this.db.prepare("DELETE FROM logins WHERE expires<=?").run(Date.now());
-    if (
-      Number(this.db.prepare("SELECT count(*) n FROM logins").get().n) >= 1000
-    )
-      throw Error("Login capacity reached");
+    const total = Number(
+      this.db.prepare("SELECT count(*) n FROM logins").get().n,
+    );
+    if (total >= 1000) {
+      this.db
+        .prepare(
+          "DELETE FROM logins WHERE hash IN (SELECT hash FROM logins ORDER BY expires ASC LIMIT ?)",
+        )
+        .run(total - 900);
+    }
     const token = secret(),
       state = secret(),
       nonce = secret(),
