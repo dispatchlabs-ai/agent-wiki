@@ -418,7 +418,7 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
     async (t) => {
       const { client, credential } = await f.connect(t);
       for (const [body, status] of [
-        [" ".repeat(512001), 413],
+        [" ".repeat(4 * 1024 * 1024 + 1), 413],
         ["{", 400],
       ]) {
         const response = await f.request(credential.accessToken, "/mcp", {

@@ -357,7 +357,7 @@ export function createWikiTools(request, writable, config = {}) {
       "Preview sanitized Markdown without saving or changing any article. Available on read-only sites.",
     inputSchema: {
       type: "object",
-      properties: { body: { type: "string", maxLength: 100000 } },
+      properties: { body: { type: "string", maxLength: 500000 } },
       required: ["body"],
       additionalProperties: false,
     },

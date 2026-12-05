@@ -1314,8 +1314,8 @@ export function createWiki({
           let size = 0;
           for await (const chunk of req) {
             size += chunk.length;
-            if (size > 512000)
-              return send(413, { error: "MCP request exceeds 512 KB" });
+            if (size > 4 * 1024 * 1024)
+              return send(413, { error: "MCP request exceeds 4 MB" });
             chunks.push(chunk);
           }
           try {
@@ -1362,8 +1362,8 @@ export function createWiki({
         const chunks = [];
         for await (const chunk of req) {
           size += chunk.length;
-          if (size > 512000)
-            return send(413, { error: "Preview exceeds 512 KB" });
+          if (size > 2 * 1024 * 1024)
+            return send(413, { error: "Preview exceeds 2 MB" });
           chunks.push(chunk);
         }
         let draft;
@@ -1376,7 +1376,7 @@ export function createWiki({
         } catch {
           return send(400, { error: "Invalid JSON" });
         }
-        if (typeof draft?.body !== "string" || draft.body.length > 100000)
+        if (typeof draft?.body !== "string" || draft.body.length > 500000)
           return send(400, { error: "Invalid preview body" });
         const controller = new AbortController();
         const cancel = () => controller.abort();
@@ -1496,7 +1496,8 @@ export function createWiki({
         const chunks = [];
         for await (const chunk of req) {
           size += chunk.length;
-          if (size > 512000) return send(413, { error: "Edit exceeds 512 KB" });
+          if (size > 4 * 1024 * 1024)
+            return send(413, { error: "Edit exceeds 4 MB" });
           chunks.push(chunk);
         }
         let draft;

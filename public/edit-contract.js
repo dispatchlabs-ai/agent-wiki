@@ -41,7 +41,7 @@ export const editSchema = {
           title: { type: "string", maxLength: 200 },
           description: { type: "string", maxLength: 600 },
           topic: { type: "string", maxLength: 100 },
-          body: { type: "string", maxLength: 100000 },
+          body: { type: "string", maxLength: 500000 },
           summary: { type: "string", maxLength: 1000 },
           related: { type: "array", items: id },
           questions: { type: "array", items: { type: "string" } },
