@@ -508,17 +508,28 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
   }
 
   await t.test(
-    "MCP instructions include shared-memory guidance only for writable sessions",
+    "MCP instructions lead with shared-memory guidance only for writable sessions",
     async (t) => {
       const editor = await f.connect(t, "editor", false);
       const editorInstructions = editor.client.getInstructions() || "";
-      assert.match(editorInstructions, /shared, long-term memory/i);
+      const editorLead = editorInstructions.split("\n\n")[0];
+      assert.ok(
+        editorLead.length <= 240,
+        `lead too long: ${editorLead.length}`,
+      );
+      assert.match(editorLead, /Shared long-term memory/i);
+      assert.match(editorLead, /wiki\.edit/);
       assert.match(editorInstructions, /surgical wiki\.edit/i);
       assert.match(editorInstructions, /Trace reads return dialogue/);
 
       const reader = await f.connect(t, "reader", false);
       const readerInstructions = reader.client.getInstructions() || "";
-      assert.doesNotMatch(readerInstructions, /shared, long-term memory/i);
+      const readerLead = readerInstructions.split("\n\n")[0];
+      assert.ok(
+        readerLead.length <= 240,
+        `lead too long: ${readerLead.length}`,
+      );
+      assert.doesNotMatch(readerInstructions, /Shared long-term memory/i);
       assert.doesNotMatch(readerInstructions, /wiki\.edit/);
       assert.doesNotMatch(readerInstructions, /Trace reads return dialogue/);
     },
