@@ -508,6 +508,23 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
   }
 
   await t.test(
+    "MCP instructions include shared-memory guidance only for writable sessions",
+    async (t) => {
+      const editor = await f.connect(t, "editor", false);
+      const editorInstructions = editor.client.getInstructions() || "";
+      assert.match(editorInstructions, /shared, long-term memory/i);
+      assert.match(editorInstructions, /surgical wiki\.edit/i);
+      assert.match(editorInstructions, /Trace reads return dialogue/);
+
+      const reader = await f.connect(t, "reader", false);
+      const readerInstructions = reader.client.getInstructions() || "";
+      assert.doesNotMatch(readerInstructions, /shared, long-term memory/i);
+      assert.doesNotMatch(readerInstructions, /wiki\.edit/);
+      assert.doesNotMatch(readerInstructions, /Trace reads return dialogue/);
+    },
+  );
+
+  await t.test(
     "stdio adapter timeout cancels its backend request",
     async (t) => {
       const { client } = await f.connect(t, "editor", true, {
