@@ -365,6 +365,11 @@ function attribution(id, ref, receipts, blob) {
       subject,
       initiator:
         typeof receipt.initiator === "string" ? receipt.initiator : null,
+      // Names the connection that made the change; it is not a credential.
+      run:
+        typeof receipt.authority.run === "string"
+          ? receipt.authority.run
+          : null,
     },
   };
 }

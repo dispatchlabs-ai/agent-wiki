@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Connecting an application by signing in no longer asks the person to choose an agent. They approve once, and the connection acts within their own current wiki role. It is offered every tool that role and its scopes allow, and article history credits its edits to the person and names the application.
+- Installations that set `WIKI_OAUTH_DEFAULT_AGENT` keep connecting through that agent and its tool list. All others use a built-in agent that the wiki creates on the first approval. A manager can lower its role to cap every connected application, or disable it to disconnect them all. Existing connections keep working unchanged.
+- A connection whose client requests no scope now reads and edits articles on every installation, within the person's role. `wiki:trace` is not granted where conversations are disabled.
+
 ## [0.12.0] - 2026-12-05
 
 ### Security

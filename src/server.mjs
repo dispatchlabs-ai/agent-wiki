@@ -4,7 +4,7 @@ import { permits, evidencePath } from "./authorization.mjs";
 import { RemoteAgents, readOAuthForm } from "./remote-agents.mjs";
 import { agentsPage } from "./agents-ui.mjs";
 import { accessDirectory, accessPage } from "./access-ui.mjs";
-import { AgentStore } from "./agent-store.mjs";
+import { AgentStore, connectedApp } from "./agent-store.mjs";
 import { AgentAuth } from "./agent-auth.mjs";
 import { hashPassword, verifyPassword } from "./passwords.mjs";
 import { Mfa } from "./mfa.mjs";
@@ -192,8 +192,16 @@ export function createWiki({
   const remoteAgents = agentAuth
     ? new RemoteAgents(agentAuth.agents, origin, {
         defaultAgent: defaultOAuthAgent,
+        conversations,
       })
     : null;
+  // A change made through an application a person connected is shown as theirs.
+  const connection = (attribution) =>
+    remoteAgents &&
+    attribution?.kind === "agent" &&
+    attribution.actor === connectedApp
+      ? { client: remoteAgents.clientName(attribution.authority.run) }
+      : null;
   if (traces && evidenceUrl)
     throw Error("Configure either WIKI_TRACES or WIKI_EVIDENCE_URL");
   const evidence = evidenceUrl ? new EvidenceClient(evidenceUrl) : null;
@@ -588,7 +596,12 @@ export function createWiki({
           canTrace = conversations && identity.permissions.trace;
           renderContext.getStore().evidenceAccess = canTrace;
           canWrite = write && identity.permissions.write;
-          if (url.pathname === "/mcp" || url.pathname === "/mcp/") {
+          if (
+            (url.pathname === "/mcp" || url.pathname === "/mcp/") &&
+            // A connected application has no definition of its own: it gets
+            // every tool its scopes and the person's role allow.
+            actor.id !== connectedApp
+          ) {
             // The run pins an immutable definition. Capture display/tool metadata
             // here; operation and response checks still read current authority.
             const agent = agentAuth.agents.get(actor.id);
@@ -2119,9 +2132,13 @@ export function createWiki({
             const a = rev.attribution;
             if (!a || !control) return rev;
             const actorName = resolveName(a.actor);
+            const via = connection(a);
+            // The run only locates the connection; publish the application's name.
+            const { run: _run, ...recorded } = a.authority || {};
             const authority = a.authority
               ? {
-                  ...a.authority,
+                  ...recorded,
+                  ...(via?.client ? { client_name: via.client } : {}),
                   ...(a.authority.subject
                     ? { subject_name: resolveName(a.authority.subject) }
                     : {}),
@@ -2194,8 +2211,12 @@ export function createWiki({
           const history = await articleRefresh.history(id, snapshot);
           html =
             view === "history"
-              ? historyView(snapshot, id, history, (pid) =>
-                  control?.principalName(pid),
+              ? historyView(
+                  snapshot,
+                  id,
+                  history,
+                  (pid) => control?.principalName(pid),
+                  connection,
                 )
               : await compareView(snapshot, id, url.searchParams, history);
         } else if (view === "sources")

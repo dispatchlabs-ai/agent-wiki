@@ -56,6 +56,13 @@ function expiry(value, now, maximum = 365 * 86400000) {
 const permits = (entries, space, action) =>
   entries.some((e) => e.space === space && e.actions.includes(action));
 
+/**
+ * The agent an approved application connects as unless the installation names
+ * its own. It only carries the connection: what a connection may do is bounded
+ * by the current wiki role of the person who approved it.
+ */
+export const connectedApp = "00000000-0000-4000-8000-000000000001";
+
 /** Durable agent identity and authority. The runtime, not the wiki, executes runs. */
 export class AgentStore {
   constructor(control, { now = () => Date.now() } = {}) {
@@ -210,6 +217,39 @@ export class AgentStore {
         expiresAt: spec.expiresAt,
       };
     });
+  }
+  /**
+   * Create the built-in connection agent the first time a connection needs it.
+   * It owns itself, so no person can configure or share it, and it starts as an
+   * editor so the approving person's role is the only limit. A manager may
+   * lower its role or disable it afterwards; an existing agent is left as is.
+   * Call inside a transaction.
+   */
+  ensureConnectedApp() {
+    if (
+      this.db.prepare("SELECT 1 FROM principals WHERE id=?").get(connectedApp)
+    )
+      return;
+    const definition = randomUUID();
+    this.db
+      .prepare("INSERT INTO principals(id,kind,name) VALUES (?,'agent',?)")
+      .run(connectedApp, "Connected application");
+    this.db
+      .prepare("INSERT INTO agents VALUES (?,?,?)")
+      .run(connectedApp, connectedApp, definition);
+    this.db
+      .prepare("INSERT INTO agent_definitions VALUES (?,?,?,?)")
+      .run(
+        definition,
+        connectedApp,
+        JSON.stringify({ instructions: "", tools: [] }),
+        this.now(),
+      );
+    this.db
+      .prepare("INSERT INTO grants VALUES ('default',?,'editor')")
+      .run(connectedApp);
+    this.record("wiki", "agent:create", connectedApp);
+    this.record("wiki", "grant:editor", connectedApp);
   }
   principal(id) {
     return (

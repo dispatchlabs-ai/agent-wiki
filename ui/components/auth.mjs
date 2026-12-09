@@ -1,11 +1,5 @@
 import { createElement as h } from "react";
-import {
-  Button,
-  Field,
-  PageHeading,
-  Badge,
-  EmptyState,
-} from "./primitives.mjs";
+import { Button, Field, PageHeading, EmptyState } from "./primitives.mjs";
 const status = () => h("p", { role: "status", className: "auth-status" });
 const password = (label, name, autocomplete = "new-password") =>
   h(
@@ -175,18 +169,19 @@ export function Account({ local }) {
     script(),
   );
 }
-export function AgentConsent({
-  actor,
-  request,
-  params,
-  csrf,
-  choices,
-  fixedAgent = false,
-}) {
+/** One approval: the application acts as the signed-in person, within their role. */
+export function ConnectionConsent({ actor, request, params, csrf, scopes }) {
+  const allowed = scopes.includes("wiki:read");
+  const access = [
+    scopes.includes("wiki:write") ? "read and edit articles" : "read articles",
+    scopes.includes("wiki:trace") && "read original conversations",
+  ]
+    .filter(Boolean)
+    .join(" and ");
   return h(
     Frame,
     {
-      title: fixedAgent ? "Connect to the wiki" : "Choose an agent",
+      title: "Connect to the wiki",
       description: h(
         "span",
         null,
@@ -200,9 +195,7 @@ export function AgentConsent({
       { className: "auth-intro" },
       "Allow ",
       h("strong", null, request.name),
-      fixedAgent
-        ? " to access this wiki."
-        : " to use the selected agent's wiki access.",
+      " to use this wiki as you.",
     ),
     h(
       "p",
@@ -216,66 +209,26 @@ export function AgentConsent({
         h("input", { key: name, type: "hidden", name, value }),
       ),
       h("input", { type: "hidden", name: "csrf", value: csrf }),
-      fixedAgent && choices.length
-        ? h(
-            "p",
-            { className: "auth-help" },
-            request.scopes.includes("wiki:write") &&
-              choices[0].role === "editor"
-              ? "This connection can read and edit wiki articles."
-              : "This connection can read wiki articles.",
-          )
-        : choices.length
-          ? h(
-              "fieldset",
-              { className: "auth-agent-options" },
-              h("legend", null, "Available agents"),
-              ...choices.map((a) =>
-                h(
-                  "label",
-                  { key: a.id, className: "auth-agent-choice" },
-                  h("input", {
-                    type: "radio",
-                    name: "agent",
-                    value: a.id,
-                    required: true,
-                    "aria-label": `${a.name} — ${a.role === "editor" ? "read and edit" : "read only"}`,
-                  }),
-                  h(
-                    "span",
-                    null,
-                    h("strong", null, a.name),
-                    h(
-                      Badge,
-                      null,
-                      a.role === "editor" ? "Read and edit" : "Read only",
-                    ),
-                  ),
-                ),
-              ),
-            )
-          : h(
-              EmptyState,
-              {
-                title: fixedAgent
-                  ? "Wiki access is unavailable"
-                  : "No agents are available",
-              },
-              fixedAgent
-                ? "Ask a wiki administrator to enable your connection."
-                : "Ask an agent owner to grant you permission to use one.",
-            ),
+      allowed
+        ? h("p", { className: "auth-help" }, `It can ${access}.`)
+        : h(
+            EmptyState,
+            { title: "Wiki access is unavailable" },
+            "Ask a wiki administrator to enable your connection.",
+          ),
       h(
         "p",
         { className: "auth-help" },
-        "The connection stays authorized until you revoke it in ",
+        "The connection lasts until you disconnect it in ",
         h("a", { href: "/agents/" }, "Agents"),
-        ". Each operation records you as the initiator and the agent as the actor.",
+        scopes.includes("wiki:write")
+          ? ". Its changes are recorded under your name."
+          : ".",
       ),
       h(
         "div",
         { className: "auth-actions" },
-        choices.length > 0 &&
+        allowed &&
           h(
             Button,
             {

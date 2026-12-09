@@ -1,3 +1,4 @@
+import { connectedApp } from "./agent-store.mjs";
 import { shell, escape } from "./render.mjs";
 
 /** Manager-only directory. Reading an agent does not confer permission to use it. */
@@ -51,6 +52,8 @@ export function accessDirectory(agents, actor) {
       id: a.id,
       name: a.name,
       role: a.role,
+      // The agent applications connect as when people approve them by sign-in.
+      builtin: a.id === connectedApp,
       creator:
         people.get(a.creator) ||
         (a.creator === "operator"

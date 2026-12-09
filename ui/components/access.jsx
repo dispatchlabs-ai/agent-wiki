@@ -466,7 +466,7 @@ export function AccessApp({ initial }) {
                         </button>
                       </td>
                       <td>
-                        <Person person={a.creator} />
+                        {a.builtin ? "Built in" : <Person person={a.creator} />}
                       </td>
                       <td>{roles[a.role] || "None"}</td>
                     </tr>
@@ -490,7 +490,14 @@ export function AccessApp({ initial }) {
                 <h2 ref={detailHeading} tabIndex={-1}>
                   {selected.name}
                 </h2>
-                <dl className="access-metadata">
+                {selected.builtin && (
+                  <p className="access-muted">
+                    Applications that people connect by signing in use this
+                    agent. Each connection is limited to that person’s own wiki
+                    access, and to the access set here.
+                  </p>
+                )}
+                <dl className="access-metadata" hidden={selected.builtin}>
                   <div>
                     <dt>Created by</dt>
                     <dd>
@@ -594,7 +601,11 @@ export function AccessApp({ initial }) {
                 </section>
                 <section>
                   <h3>Enabled tools</h3>
-                  {selected.tools === null ? (
+                  {selected.builtin ? (
+                    <p className="access-muted">
+                      Every tool the connecting person’s wiki access allows.
+                    </p>
+                  ) : selected.tools === null ? (
                     <p className="access-muted">Not recorded</p>
                   ) : selected.tools.length ? (
                     <ul className="access-tools">

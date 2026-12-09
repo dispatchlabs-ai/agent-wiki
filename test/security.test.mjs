@@ -4,7 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { AgentStore } from "../src/agent-store.mjs";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import { AgentStore, connectedApp } from "../src/agent-store.mjs";
 import { ControlStore } from "../src/control-store.mjs";
 import { EvidenceClient } from "../src/evidence-client.mjs";
 import { git, markdown } from "../src/git-wiki.mjs";
@@ -201,7 +205,7 @@ test("OAuth defaultAgent bounds reader to read-only and revocation cuts off toke
         }),
       ),
     );
-    assert.deepEqual(remote.choices(bob.id), []);
+    assert.deepEqual(remote.grantable(bob.id, ["wiki:read"]), []);
   } finally {
     control.close();
   }
@@ -427,4 +431,402 @@ test("Password hashing queues concurrent verifications instead of immediately 42
     ),
   );
   assert.deepEqual(results, [true, true, true, true]);
+});
+
+const resource = "https://wiki.example/mcp";
+const allScopes = ["wiki:read", "wiki:write", "wiki:trace"];
+/** The authorization request an application sends, before any approval. */
+function authorization(client, challenge, fields = {}) {
+  return new URLSearchParams({
+    client_id: client.client_id,
+    redirect_uri: "http://127.0.0.1:9999/cb",
+    response_type: "code",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    resource,
+    scope: allScopes.join(" "),
+    ...fields,
+  });
+}
+function connect(remote, client, person, fields = {}) {
+  const { verifier, challenge } = pkcePair();
+  const form = authorization(client, challenge, {
+    decision: "allow",
+    ...fields,
+  });
+  const approved = new URL(remote.approve(person, form));
+  return remote.exchange(
+    new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: client.client_id,
+      redirect_uri: "http://127.0.0.1:9999/cb",
+      code: approved.searchParams.get("code"),
+      code_verifier: verifier,
+      resource,
+    }),
+  );
+}
+
+test("Connecting needs no agent choice: each connection is bounded by the approving person's role", () => {
+  const control = new ControlStore(":memory:");
+  try {
+    const mgrId = control.bootstrap({
+      issuer: "https://idp.example",
+      subject: "mgr",
+      name: "Manager",
+    });
+    const bob = control.enroll(
+      { issuer: "https://idp.example", subject: "bob", name: "Bob Reader" },
+      { reader: true },
+    );
+    const alice = control.enroll({
+      issuer: "https://idp.example",
+      subject: "alice",
+      name: "Alice Editor",
+    });
+    control.grant(mgrId, alice.id, "editor");
+    const pending = control.enroll({
+      issuer: "https://idp.example",
+      subject: "pending",
+      name: "Pending User",
+    });
+    const agents = new AgentStore(control);
+    const named = agents.create(mgrId, {
+      name: "Named Editor",
+      definition: { instructions: "Help", tools: ["wiki.read"] },
+    });
+    control.grant(mgrId, named.id, "editor");
+    const remote = new RemoteAgents(agents, "https://wiki.example");
+    const client = remote.register({
+      redirect_uris: ["http://127.0.0.1:9999/cb"],
+      client_name: "Desktop App",
+    });
+    const existing = () =>
+      control.db
+        .prepare("SELECT count(*) n FROM principals WHERE id=?")
+        .get(connectedApp).n;
+
+    // The consent screen names the application and the person's own access.
+    // It offers no agent to choose, and viewing it creates nothing.
+    const { challenge } = pkcePair();
+    const screen = (person) =>
+      remote.consent(person, authorization(client, challenge), "csrf");
+    const editorScreen = screen({ id: alice.id, name: "Alice Editor" });
+    assert.match(editorScreen, /Connect to the wiki/);
+    assert.match(
+      editorScreen,
+      /<strong>Desktop App<\/strong> to use this wiki/,
+    );
+    assert.match(
+      editorScreen,
+      /It can read and edit articles and read original conversations\./,
+    );
+    assert.doesNotMatch(
+      editorScreen,
+      /Choose an agent|type="radio"|Named Editor/,
+    );
+    assert.match(
+      screen({ id: bob.id, name: "Bob Reader" }),
+      /It can read articles\./,
+    );
+    const refused = screen({ id: pending.id, name: "Pending User" });
+    assert.match(refused, /Wiki access is unavailable/);
+    assert.doesNotMatch(refused, /value="allow"/);
+    assert.equal(existing(), 0);
+
+    // A reader's connection reads only. A posted agent is ignored, so it cannot
+    // select a named editor agent.
+    const bobTokens = connect(remote, client, bob.id, { agent: named.id });
+    assert.equal(bobTokens.scope, "wiki:read");
+    const bobActor = agents.authenticate(bobTokens.access_token, resource);
+    assert.equal(bobActor.id, connectedApp);
+    assert.equal(bobActor.initiator, bob.id);
+    assert.equal(control.role(connectedApp), "editor");
+
+    // An editor's connection gets what the editor has. Without a requested
+    // scope it reads and edits articles.
+    const aliceTokens = connect(remote, client, alice.id);
+    assert.equal(aliceTokens.scope, allScopes.join(" "));
+    assert.deepEqual(
+      agents.inspectToken(aliceTokens.access_token, resource, "default")
+        .permissions,
+      { read: true, write: true, trace: true },
+    );
+    const { verifier: v2, challenge: c2 } = pkcePair();
+    const unscoped = authorization(client, c2, { decision: "allow" });
+    unscoped.delete("scope");
+    const defaulted = remote.exchange(
+      new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: client.client_id,
+        redirect_uri: "http://127.0.0.1:9999/cb",
+        code: new URL(remote.approve(alice.id, unscoped)).searchParams.get(
+          "code",
+        ),
+        code_verifier: v2,
+        resource,
+      }),
+    );
+    assert.equal(defaulted.scope, "wiki:read wiki:write");
+
+    // Someone without wiki access cannot connect, and the agent exists once.
+    assert.throws(() => connect(remote, client, pending.id), /access denied/);
+    assert.equal(existing(), 1);
+
+    // A manager can cap every connection by lowering the agent's role. A
+    // restart keeps that choice instead of restoring the editor role.
+    control.grant(mgrId, connectedApp, "reader");
+    assert.deepEqual(
+      agents.inspectToken(aliceTokens.access_token, resource, "default")
+        .permissions,
+      { read: true, write: false, trace: false },
+    );
+    const restarted = new RemoteAgents(
+      new AgentStore(control),
+      "https://wiki.example",
+    );
+    assert.deepEqual(restarted.grantable(alice.id, allScopes), ["wiki:read"]);
+    assert.equal(connect(restarted, client, alice.id).scope, "wiki:read");
+    assert.equal(control.role(connectedApp), "reader");
+    control.grant(mgrId, connectedApp, "editor");
+
+    // A manager can disconnect one person's application without touching the
+    // rest. Another member cannot.
+    const bobAgain = connect(remote, client, bob.id);
+    const bobConnection = control.db
+      .prepare(
+        "SELECT id FROM remote_grants WHERE principal=? AND active=1 ORDER BY rowid DESC",
+      )
+      .get(bob.id).id;
+    assert.throws(
+      () => remote.revoke(alice.id, bobConnection),
+      /access denied/,
+    );
+    remote.revoke(mgrId, bobConnection);
+    assert.throws(() => agents.authenticate(bobAgain.access_token, resource));
+    agents.authenticate(aliceTokens.access_token, resource);
+
+    // Disabling the agent disconnects every application and blocks new ones.
+    control.setActive(mgrId, connectedApp, false);
+    assert.throws(() =>
+      agents.authenticate(aliceTokens.access_token, resource),
+    );
+    assert.deepEqual(remote.grantable(alice.id, allScopes), []);
+    assert.throws(() => connect(remote, client, alice.id), /access denied/);
+    control.setActive(mgrId, connectedApp, true);
+    assert.deepEqual(remote.grantable(alice.id, allScopes), allScopes);
+
+    // An article-only installation never offers conversations.
+    const articleOnly = new RemoteAgents(agents, "https://wiki.example", {
+      conversations: false,
+    });
+    assert.deepEqual(articleOnly.grantable(alice.id, allScopes), [
+      "wiki:read",
+      "wiki:write",
+    ]);
+    assert.equal(
+      connect(articleOnly, client, alice.id).scope,
+      "wiki:read wiki:write",
+    );
+
+    // Lowering the person's role still takes effect on a live connection.
+    const live = connect(remote, client, alice.id);
+    control.grant(mgrId, alice.id, null);
+    assert.throws(() =>
+      agents.requireToken(live.access_token, resource, "default", "read"),
+    );
+    assert.deepEqual(remote.grantable(alice.id, allScopes), []);
+  } finally {
+    control.close();
+  }
+});
+
+test("HTTP: one approval connects an application, which gets the person's tools and credits its edits to them", async (t) => {
+  const { dir, repo } = makeTempRepo(t);
+  const control = new ControlStore(path.join(dir, "control.sqlite3"));
+  const mgrId = control.bootstrap({
+    issuer: "https://idp.example",
+    subject: "mgr",
+    name: "Manager",
+  });
+  const editor = control.enroll({
+    issuer: "https://idp.example",
+    subject: "ed",
+    name: "Editor User",
+  });
+  control.grant(mgrId, editor.id, "editor");
+  const probe = createWiki({
+    repo,
+    control,
+    origin: "http://127.0.0.1:0",
+    write: true,
+  });
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const { port } = probe.address();
+  const origin = `http://127.0.0.1:${port}`;
+  await new Promise((resolve) => probe.close(resolve));
+  const live = createWiki({ repo, control, origin, write: true });
+  await new Promise((resolve) => live.listen(port, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve) => live.close(resolve));
+    control.close();
+  });
+  const session = control.session(editor.id);
+  const cookie = { Cookie: `wiki_session=${session.token}` };
+
+  // An application registers itself and sends the person to approve it.
+  const client = await (
+    await fetch(`${origin}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        redirect_uris: ["http://127.0.0.1:9999/cb"],
+        // Applications name themselves, so the name is shown as text only.
+        client_name: "Desktop <App>",
+      }),
+    })
+  ).json();
+  const { verifier, challenge } = pkcePair();
+  const request = new URLSearchParams({
+    client_id: client.client_id,
+    redirect_uri: "http://127.0.0.1:9999/cb",
+    response_type: "code",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    resource: `${origin}/mcp`,
+    scope: "wiki:read wiki:write",
+    state: "s1",
+  });
+  const consent = await fetch(`${origin}/oauth/authorize?${request}`, {
+    headers: cookie,
+  });
+  assert.equal(consent.status, 200);
+  const consentHtml = await consent.text();
+  assert.match(consentHtml, /Connect to the wiki/);
+  assert.match(consentHtml, /It can read and edit articles\./);
+  assert.match(consentHtml, /Desktop &lt;App&gt;/);
+  assert.doesNotMatch(consentHtml, /Choose an agent|type="radio"|<App>/);
+
+  const approval = await fetch(`${origin}/oauth/authorize`, {
+    method: "POST",
+    headers: {
+      ...cookie,
+      Origin: origin,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams([
+      ...request,
+      ["csrf", session.csrf],
+      ["decision", "allow"],
+    ]),
+  });
+  assert.equal(approval.status, 200);
+  const redirect = new URL((await approval.json()).redirect);
+  assert.equal(redirect.searchParams.get("state"), "s1");
+  const tokens = await (
+    await fetch(`${origin}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: client.client_id,
+        redirect_uri: "http://127.0.0.1:9999/cb",
+        code: redirect.searchParams.get("code"),
+        code_verifier: verifier,
+        resource: `${origin}/mcp`,
+      }),
+    })
+  ).json();
+  assert.equal(tokens.scope, "wiki:read wiki:write");
+
+  // The application sees every article tool an editor may use, not an empty
+  // or stale per-agent list, and no evidence tools it has no scope for.
+  const mcp = new Client(
+    { name: "desktop-app", version: "1" },
+    { versionNegotiation: { mode: "auto" } },
+  );
+  await mcp.connect(
+    new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), {
+      authProvider: { token: () => tokens.access_token },
+    }),
+  );
+  t.after(() => mcp.close());
+  const tools = (await mcp.listTools()).tools.map((tool) => tool.name);
+  for (const name of ["wiki.search", "wiki.read", "wiki.edit", "wiki.catalog"])
+    assert.ok(tools.includes(name), `${name} is offered`);
+  assert.ok(!tools.some((name) => name.startsWith("wiki.trace")));
+  assert.doesNotMatch(mcp.getInstructions(), /Authenticated agent/);
+
+  const home = JSON.parse(
+    (await mcp.callTool({ name: "wiki.read", arguments: { id: "home" } }))
+      .content[0].text,
+  );
+  const saved = JSON.parse(
+    (
+      await mcp.callTool({
+        name: "wiki.edit",
+        arguments: {
+          operation_id: "connected-app-edit",
+          id: "home",
+          expected_revision_id: home.revision_id,
+          summary: "Edit through a connected application",
+          edits: [{ old_text: "the company wiki", new_text: "our wiki" }],
+        },
+      })
+    ).content[0].text,
+  );
+  assert.equal(saved.state, "saved");
+
+  // History credits the person and names the application.
+  const historyHtml = await (
+    await fetch(`${origin}/wiki/home/history/`, { headers: cookie })
+  ).text();
+  assert.match(historyHtml, /Person · Editor User/);
+  assert.match(historyHtml, /Through Desktop &lt;App&gt;/);
+  assert.doesNotMatch(historyHtml, /<App>/);
+  assert.doesNotMatch(historyHtml, /Agent · Connected application/);
+  const attribution = (
+    await (
+      await fetch(`${origin}/api/articles/home/history.json`, {
+        headers: cookie,
+      })
+    ).json()
+  ).revisions.at(-1).attribution;
+  assert.equal(attribution.actor, connectedApp);
+  assert.equal(attribution.authority.initiator_name, "Editor User");
+  assert.equal(attribution.authority.client_name, "Desktop <App>");
+  assert.equal("run" in attribution.authority, false);
+
+  // The person sees the connection as their own, with no agent to manage.
+  const state = (html, id) =>
+    JSON.parse(
+      html
+        .match(new RegExp(`id="${id}" data-state="([^"]*)"`))[1]
+        .replaceAll("&quot;", '"')
+        .replaceAll("&#39;", "'")
+        .replaceAll("&lt;", "<")
+        .replaceAll("&gt;", ">")
+        .replaceAll("&amp;", "&"),
+    );
+  const mine = state(
+    await (await fetch(`${origin}/agents/`, { headers: cookie })).text(),
+    "agents-app",
+  );
+  assert.deepEqual(mine.agents, []);
+  assert.equal(mine.connections.length, 1);
+  assert.equal(mine.connections[0].client, "Desktop <App>");
+  assert.equal(mine.connections[0].name, null);
+
+  // A manager sees the one built-in agent and who is connected through it.
+  const mgrSession = control.session(mgrId);
+  const directory = await (
+    await fetch(`${origin}/api/access`, {
+      headers: { Cookie: `wiki_session=${mgrSession.token}` },
+    })
+  ).json();
+  const builtin = directory.agents.filter((agent) => agent.builtin);
+  assert.equal(builtin.length, 1);
+  assert.equal(builtin[0].id, connectedApp);
+  assert.equal(builtin[0].role, "editor");
+  assert.equal(directory.connections[0].person_name, "Editor User");
 });

@@ -245,7 +245,7 @@ export function AgentsApp({ initial }) {
                         {!a.role
                           ? "Needs wiki access"
                           : a.invoke
-                            ? "Ready to connect"
+                            ? "Shared for use"
                             : "Not shared for use"}
                       </span>
                       <span>·</span>
@@ -261,11 +261,6 @@ export function AgentsApp({ initial }) {
                         <Button onClick={() => open("access", a.id)}>
                           Permissions
                         </Button>
-                      )}
-                      {!a.configure && !a.manage && !data.manager && (
-                        <span className="agent-muted">
-                          Use the connection address to get started.
-                        </span>
                       )}
                     </div>
                   </section>
@@ -291,8 +286,8 @@ export function AgentsApp({ initial }) {
               <div className="agent-section-heading">
                 <h2>Your connections</h2>
                 <p>
-                  Clients you have connected to an agent. Disconnecting ends
-                  that client’s access.
+                  Applications you have connected to the wiki. Disconnecting
+                  ends that application’s access.
                 </p>
               </div>
               <div className="agent-connections">
@@ -304,7 +299,7 @@ export function AgentsApp({ initial }) {
                     <div>
                       <h3>{c.client}</h3>
                       <p>
-                        {c.name}{" "}
+                        {c.name || "Uses your wiki access"}{" "}
                         <span>
                           {c.expires === 0
                             ? "· Until revoked"
@@ -341,7 +336,7 @@ export function AgentsApp({ initial }) {
                     <Icon kind="link" />
                   </span>
                   <h3>No active connections</h3>
-                  <p>Connect a client to an agent and it will appear here.</p>
+                  <p>Connect an application and it will appear here.</p>
                 </div>
               )}
             </Tabs.Panel>
@@ -380,11 +375,11 @@ export function AgentsApp({ initial }) {
           <ol>
             <li>Add the connection address.</li>
             <li>Sign in with your wiki account.</li>
-            <li>Choose an agent shared with you.</li>
+            <li>Approve the connection.</li>
           </ol>
           <p className="agent-connect-note">
-            The agent runs through the wiki. There’s nothing to install on each
-            machine.
+            The application uses your wiki access. There’s nothing to install on
+            each machine.
           </p>
         </aside>
       </div>

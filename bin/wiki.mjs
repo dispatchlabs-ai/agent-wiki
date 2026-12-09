@@ -20,7 +20,7 @@ Usage: node bin/wiki.mjs <command> [arguments] [--json] [--config FILE]
 New installation: npm run setup:help (Python 3; prints setup steps, changes nothing).
 
   login --url https://wiki.example.org [--scope 'wiki:read wiki:trace wiki:write']
-      Prints a browser authorization URL. Choose an explicitly shared agent.
+      Prints a browser authorization URL. Approve the connection there.
   login --url URL --email EMAIL --password-stdin
       Signs in as your local human account. Password is read only from stdin.
       Add --second-factor-file FILE for a private authenticator/recovery code file.

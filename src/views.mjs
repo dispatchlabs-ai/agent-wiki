@@ -101,7 +101,7 @@ function comparisonForm(id, history, from, to) {
 function latestKnown(wiki, id) {
   return wiki.current(id) || wiki.revision(id, wiki.fileInfo.get(id)?.number);
 }
-function changer(attribution, resolveName = null) {
+function changer(attribution, resolveName = null, connection = null) {
   const { kind, actor, authority } = attribution;
   const label = (id) => {
     if (!id) return "not recorded";
@@ -112,9 +112,19 @@ function changer(attribution, resolveName = null) {
   if (kind === "unknown")
     return "Unknown · no authenticated attribution recorded";
   if (kind === "human") return `Person · ${label(actor)}`;
+  // An application a person connected acts as that person.
+  const via = connection?.(attribution);
+  if (via)
+    return `Person · ${label(authority.initiator)}<br><span class="meta">Through ${via.client ? e(via.client) : "a connected application"}</span>`;
   return `Agent · ${label(actor)}<br><span class="meta">${authority.mode === "delegated" ? `Delegated by · ${label(authority.subject)}` : "Independent authority"}<br>Initiator · ${authority.initiator ? label(authority.initiator) : "not recorded"}</span>`;
 }
-export function historyView(wiki, id, history, resolveName = null) {
+export function historyView(
+  wiki,
+  id,
+  history,
+  resolveName = null,
+  connection = null,
+) {
   const p = latestKnown(wiki, id);
   if (!p) return null;
   const from = Math.max(1, p.number - 1);
@@ -125,7 +135,7 @@ export function historyView(wiki, id, history, resolveName = null) {
       .reverse()
       .map(
         (h) =>
-          `<tr${h.number === p.number ? ' class="latest"' : ""}><td data-label="Revision">${h.number}</td><td data-label="What changed">${e(h.summary)}</td><td data-label="Changed by">${changer(h.attribution, resolveName)}</td><td data-label="Date">${date(h.created_at)}</td><td data-label="Actions"><div class="actions">${link(h.url, "View")}${link(queryLink(`/wiki/${id}/compare/`, { from: Math.max(1, h.number - 1), to: h.number }), "Compare")}</div></td></tr>`,
+          `<tr${h.number === p.number ? ' class="latest"' : ""}><td data-label="Revision">${h.number}</td><td data-label="What changed">${e(h.summary)}</td><td data-label="Changed by">${changer(h.attribution, resolveName, connection)}</td><td data-label="Date">${date(h.created_at)}</td><td data-label="Actions"><div class="actions">${link(h.url, "View")}${link(queryLink(`/wiki/${id}/compare/`, { from: Math.max(1, h.number - 1), to: h.number }), "Compare")}</div></td></tr>`,
       )
       .join(
         "",

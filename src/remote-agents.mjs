@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
+import { connectedApp } from "./agent-store.mjs";
 import { digest, secret } from "./control-store.mjs";
 import { WikiError } from "./errors.mjs";
 import { shell } from "./render.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AgentConsent } from "../ui/components/auth.mjs";
+import { ConnectionConsent } from "../ui/components/auth.mjs";
 import { openRefresh, sealRefresh } from "./oauth-replay.mjs";
 
 // Bound retry tolerance, not the connection lifetime. Outside this window a
@@ -56,15 +57,22 @@ function redirectURI(value) {
 
 /** User-authenticated remote MCP connections. Opaque secrets are stored as hashes. */
 export class RemoteAgents {
-  constructor(agents, origin, { defaultAgent = null } = {}) {
+  constructor(
+    agents,
+    origin,
+    { defaultAgent = null, conversations = true } = {},
+  ) {
     this.agents = agents;
     this.control = agents.control;
     this.db = agents.db;
     this.origin = origin;
     this.resource = origin + "/mcp";
-    this.defaultAgent = defaultAgent;
     if (defaultAgent && !/^[a-f0-9-]{36}$/.test(defaultAgent))
       throw Error("WIKI_OAUTH_DEFAULT_AGENT must be an agent ID");
+    // Nobody chooses an agent while connecting. Connections run as the agent
+    // the installation names, or as the built-in one when it names none.
+    this.agent = defaultAgent || connectedApp;
+    this.conversations = conversations;
   }
   metadata() {
     return {
@@ -164,10 +172,7 @@ export class RemoteAgents {
       params.get("resource") !== this.resource
     )
       invalid();
-    const scopes = (
-      params.get("scope") ||
-      (this.defaultAgent ? "wiki:read wiki:write" : "wiki:read")
-    ).split(" ");
+    const scopes = (params.get("scope") || "wiki:read wiki:write").split(" ");
     if (!scopes.length || scopes.some((s) => !Object.hasOwn(scopeActions, s)))
       invalid("invalid_scope");
     const state = params.get("state") || "";
@@ -181,54 +186,58 @@ export class RemoteAgents {
       state,
     };
   }
-  choices(actor) {
-    if (!this.agents.hasSpace(actor, "default", "read")) return [];
-    if (this.defaultAgent) {
-      this.agents.human(actor);
-      const agent = this.agents.get(this.defaultAgent);
-      return this.canUseDefault(actor) && this.control.role(agent.id)
-        ? [agent]
-        : [];
-    }
-    return this.agents
-      .list(actor)
-      .filter(
-        (a) =>
-          a.active &&
-          this.agents.allowed(actor, a.id, "invoke") &&
-          this.control.role(a.id),
-      );
+  /** The built-in agent is created by the first approval, not before. */
+  #uncreated() {
+    return (
+      this.agent === connectedApp &&
+      !this.control
+        .prepare("SELECT 1 FROM principals WHERE id=?")
+        .get(this.agent)
+    );
   }
-  canUseDefault(actor) {
+  /** Whether this person may connect an application at all. */
+  canConnect(actor) {
     if (!this.agents.hasSpace(actor, "default", "read")) return false;
-    if (this.agents.allowed(actor, this.defaultAgent, "invoke")) return true;
+    if (this.#uncreated()) return true;
+    // A missing, disabled or roleless agent leaves nothing to connect to.
+    if (!this.control.role(this.agent)) return false;
+    if (this.agents.allowed(actor, this.agent, "invoke")) return true;
     // The installation can enroll members, but must not undo an explicit revoke.
     return !this.db
       .prepare(
         "SELECT 1 FROM audit WHERE action='agent:permission:invoke:false' AND target=? LIMIT 1",
       )
-      .get(this.defaultAgent + ":" + actor);
+      .get(this.agent + ":" + actor);
+  }
+  /** The requested scopes this person can approve; none when they cannot connect. */
+  grantable(actor, scopes) {
+    this.agents.human(actor);
+    if (!this.canConnect(actor)) return [];
+    // The built-in agent starts as an editor, which permits every action.
+    const uncreated = this.#uncreated();
+    // Effective scope is always bounded by BOTH the person's current role and
+    // the agent's current role: a reader can never escalate through an editor
+    // agent. Conversations are never offered where the installation has none.
+    return scopes.filter((s) => {
+      const action = scopeActions[s];
+      return (
+        (action !== "trace" || this.conversations) &&
+        (uncreated || this.agents.hasSpace(this.agent, "default", action)) &&
+        this.agents.hasSpace(actor, "default", action)
+      );
+    });
   }
   consent(actor, params, csrf) {
     const request = this.request(params);
-    const actorRole = this.control.role(actor.id);
-    const rank = { reader: 1, editor: 2, manager: 3 };
-    const effectiveRole = (agentRole) =>
-      rank[actorRole] >= 2 && rank[agentRole] >= 2 ? "editor" : "reader";
-    const choices = this.choices(actor.id).map((a) => ({
-      ...a,
-      role: effectiveRole(this.control.role(a.id)),
-    }));
     return shell(
-      this.defaultAgent ? "Connect to the wiki" : "Connect an agent",
+      "Connect to the wiki",
       renderToStaticMarkup(
-        createElement(AgentConsent, {
+        createElement(ConnectionConsent, {
           actor,
           request,
           params,
           csrf,
-          choices,
-          fixedAgent: !!this.defaultAgent,
+          scopes: this.grantable(actor.id, request.scopes),
         }),
       ),
     );
@@ -239,6 +248,7 @@ export class RemoteAgents {
   }
   approveRecord(actor, form) {
     // Approval parameters are validated again, including client and exact redirect.
+    // A consent page rendered by an older release may still post an agent.
     const params = new URLSearchParams(form);
     for (const k of ["agent", "csrf", "decision"]) params.delete(k);
     const request = this.request(params);
@@ -249,31 +259,25 @@ export class RemoteAgents {
       destination.searchParams.set("error", "access_denied");
       return destination.href;
     }
-    // Installation policy, never a hidden browser field, selects this agent.
-    const agent = this.defaultAgent || form.get("agent");
-    if (this.defaultAgent) {
-      this.agents.human(actor);
-      if (!this.canUseDefault(actor)) invalid("access_denied", 403);
-      if (!this.agents.allowed(actor, agent, "invoke")) {
-        this.db
-          .prepare("INSERT INTO agent_permissions VALUES (?,?,'invoke')")
-          .run(agent, actor);
-        this.agents.record(
-          actor,
-          "agent:permission:invoke:automatic",
-          agent + ":" + actor,
-        );
-      }
+    // Installation policy, never a browser field, selects this agent.
+    const agent = this.agent;
+    this.agents.human(actor);
+    if (!this.canConnect(actor)) invalid("access_denied", 403);
+    const scopes = this.grantable(actor, request.scopes);
+    if (!scopes.includes("wiki:read")) invalid("invalid_scope");
+    if (agent === connectedApp) this.agents.ensureConnectedApp();
+    // Approving is what enrolls a wiki member to use the connection agent.
+    if (!this.agents.allowed(actor, agent, "invoke")) {
+      this.db
+        .prepare("INSERT INTO agent_permissions VALUES (?,?,'invoke')")
+        .run(agent, actor);
+      this.agents.record(
+        actor,
+        "agent:permission:invoke:automatic",
+        agent + ":" + actor,
+      );
     }
     this.agents.require(actor, agent, "invoke");
-    // Effective OAuth scope is always bounded by BOTH the human's current role
-    // and the agent's current role — a reader can never escalate through an editor agent.
-    const scopes = request.scopes.filter(
-      (s) =>
-        this.agents.hasSpace(agent, "default", scopeActions[s]) &&
-        this.agents.hasSpace(actor, "default", scopeActions[s]),
-    );
-    if (!scopes.includes("wiki:read")) invalid("invalid_scope");
     const code = secret();
     this.db
       .prepare("DELETE FROM remote_codes WHERE expires<=?")
@@ -485,6 +489,16 @@ export class RemoteAgents {
       return response;
     });
     return result || invalid("invalid_grant");
+  }
+  /** The application whose approved connection started this run, if one did. */
+  clientName(run) {
+    return (
+      this.control
+        .prepare(
+          "SELECT c.name FROM remote_grants g JOIN remote_clients c ON c.id=g.client WHERE g.run=?",
+        )
+        .get(run)?.name ?? null
+    );
   }
   revokeToken(form) {
     const row = this.db
