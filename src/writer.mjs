@@ -21,7 +21,8 @@ const unavailable = () =>
 // The existing ten-second wait includes this queue and the filesystem lock;
 // there is no additional concurrency/admission cap.
 export class Writer {
-  constructor(repo, options = {}) {
+  constructor(repo, options = {}, wiki = null) {
+    this.wiki = wiki;
     this.config = { repo, options };
     this.worker = null;
     this.active = null;
@@ -90,7 +91,7 @@ export class Writer {
 
   start() {
     const worker = new Worker(new URL("./writer-worker.mjs", import.meta.url), {
-      workerData: this.config,
+      workerData: { ...this.config, snapshot: this.wiki?.writerSnapshot() },
     });
     this.worker = worker;
     worker.on("message", ({ receipt, error }) => {

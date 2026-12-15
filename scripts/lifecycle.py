@@ -189,9 +189,10 @@ def read_json(filename: Path):
         return None
 
 
-def run(command: list[str], *, env=None, capture=True, check=True) -> subprocess.CompletedProcess:
+def run(command: list[str], *, env=None, capture=True, check=True, cwd=None) -> subprocess.CompletedProcess:
     return subprocess.run(
         command,
+        cwd=cwd,
         env=env,
         check=check,
         stdin=subprocess.DEVNULL,
@@ -491,7 +492,68 @@ def validate_git_structure(content: Path) -> None:
     validate_git_config(content)
 
 
-def validate_ready(root: Path, *, allow_writer_lock=False) -> dict:
+def git_fingerprint(content: Path) -> str:
+    """Bind a completed fsck to the actual bytes, including refs and loose objects."""
+    directory = content / ".git"
+    result = hashlib.sha256()
+    result.update(git_bytes(content, ["--version"], validate=False))
+
+    def fail(error):
+        raise error
+
+    for parent, directories, files in os.walk(directory, onerror=fail):
+        directories.sort()
+        for name in directories:
+            if (Path(parent) / name).is_symlink():
+                raise OSError("Indirect Git directory")
+        for name in sorted(files):
+            filename = Path(parent) / name
+            if not stat.S_ISREG(filename.lstat().st_mode):
+                raise OSError("Non-regular Git file")
+            result.update(canonical_json([str(filename.relative_to(directory)), digest_file(filename)]))
+    return result.hexdigest()
+
+
+def prepare_startup(args) -> None:
+    """Read-only with respect to Git and the serving process. No control credentials needed."""
+    root = root_path(args.root)
+    content = paths(root)["content"]
+    validate_git_structure(content)
+    search = root / "search"
+    if search.is_symlink():
+        raise LifecycleError("INVALID_LAYOUT", "Search directory cannot be a symlink")
+    search.mkdir(mode=0o700, exist_ok=True)
+    # Preparse links while the old server is running. The serving process reads
+    # every article from Git and ignores histories from a different commit.
+    run(
+        [
+            args.node, "--input-type=module", "-e",
+            "import {GitWiki} from './src/git-wiki.mjs'; new GitWiki(process.argv[1], process.argv[2])",
+            str(content), str(search / "wiki.sqlite3.projection"),
+        ],
+        cwd=ENGINE, env=safe_git_env(),
+    )
+    before = git_fingerprint(content)
+    git(content, ["fsck", "--no-dangling"])
+    if before != git_fingerprint(content):
+        raise LifecycleError("CONTENT_CHANGED", "Git changed during verification. Retry preparation.")
+    atomic_write(search / "verified-git.sha256", (before + "\n").encode())
+    print(json.dumps({"state": "prepared", "head": git(content, ["rev-parse", "HEAD"])}))
+
+
+def prepared_git_matches(root: Path) -> bool:
+    receipt = root / "search" / "verified-git.sha256"
+    try:
+        details = receipt.lstat()
+        if receipt.parent.is_symlink() or not stat.S_ISREG(details.st_mode) or details.st_size != 65:
+            return False
+        saved = receipt.read_bytes()
+        return saved == (git_fingerprint(paths(root)["content"]) + "\n").encode()
+    except (OSError, ValueError):
+        return False
+
+
+def validate_ready(root: Path, *, allow_writer_lock=False, serving=False) -> dict:
     initialized = marker(root)
     evidence = evidence_config(initialized)
     locations = paths(root)
@@ -513,7 +575,8 @@ def validate_ready(root: Path, *, allow_writer_lock=False) -> dict:
             3,
         )
     head = git(locations["content"], ["rev-parse", "HEAD"])
-    git(locations["content"], ["fsck", "--no-dangling"])
+    if not serving or not prepared_git_matches(root):
+        git(locations["content"], ["fsck", "--no-dangling"])
     control = validate_sqlite(locations["control"])
     return {"marker": initialized, "head": head, "control": control, "evidence": evidence}
 
@@ -711,7 +774,7 @@ def adopt(args) -> None:
 def serve(args) -> None:
     root = root_path(args.root)
     with ownership(root, "serve") as descriptor:
-        ready = validate_ready(root)
+        ready = validate_ready(root, serving=True)
         env = managed_env(root, descriptor, ready["marker"])
         index_parent = args.trace_index_root or env.get("WIKI_TRACE_INDEX_ROOT")
         if index_parent:
@@ -1343,6 +1406,10 @@ EOF
     import_existing.add_argument("--origin", required=True)
     import_existing.add_argument("--external-evidence-url")
     import_existing.set_defaults(function=adopt)
+    prepare = subcommands.add_parser("prepare-startup", help="precompute Git checks and article metadata before a server replacement")
+    prepare.add_argument("--root", required=True)
+    prepare.add_argument("--node", default="node")
+    prepare.set_defaults(function=prepare_startup)
     start = subcommands.add_parser("serve", help="run the single managed server owner")
     start.add_argument("--root", required=True)
     start.add_argument("--origin")

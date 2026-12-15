@@ -238,9 +238,9 @@ variable "stop_timeout_seconds" {
 }
 
 variable "health_check_grace_period_seconds" {
-  description = "Startup grace period during which the ECS scheduler ignores unhealthy container and load-balancer health checks."
+  description = "Startup grace for Git verification and indexing before ECS acts on unhealthy container or load-balancer checks."
   type        = number
-  default     = 60
+  default     = 300
 
   validation {
     condition     = var.health_check_grace_period_seconds >= 0 && var.health_check_grace_period_seconds <= 900

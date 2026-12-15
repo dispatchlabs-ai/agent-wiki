@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+import { Writer } from "../src/writer.mjs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -388,4 +390,89 @@ test("HTTP & MCP: catalog/topics/questions, resources/read for >1MB payloads, br
   assert.ok(resourceLink);
   const readRes = await client.readResource({ uri: resourceLink.uri });
   assert.equal(JSON.parse(readRes.contents[0].text).body, bigBody);
+});
+
+test("Startup reuses complete projections, ignores damaged caches and follows committed changes", (t) => {
+  const { repo, dir } = seedRepo(t);
+  const filename = path.join(dir, "projection");
+  const initial = new GitWiki(repo, filename);
+  const warm = new GitWiki(repo, filename);
+  assert.deepEqual(warm.catalog(), initial.catalog());
+  assert.deepEqual(warm.histories, initial.histories);
+  assert.deepEqual(warm.catalog().find((p) => p.id === "guide").links, [
+    "notes",
+  ]);
+  fs.writeFileSync(filename, fs.readFileSync(filename).subarray(0, 120));
+  assert.deepEqual(new GitWiki(repo, filename).catalog(), initial.catalog());
+  fs.appendFileSync(path.join(repo, "wiki/notes.md"), "\nSee [[orphan]].\n");
+  git(repo, ["commit", "-am", "New link"]);
+  const current = new GitWiki(repo, filename);
+  assert.deepEqual(current.catalog(), new GitWiki(repo).catalog());
+  assert.deepEqual(current.catalog().find((p) => p.id === "notes").links, [
+    "orphan",
+  ]);
+  assert.equal(current.current("notes").number, 2);
+  assert.deepEqual(new GitWiki(repo, filename).histories, current.histories);
+});
+
+test("A seeded writer still rejects a stale first write, refreshes and deduplicates retries", async (t) => {
+  const { repo } = seedRepo(t);
+  const initial = new GitWiki(repo);
+  const writer = new Writer(repo, {}, initial);
+  t.after(() => writer.close());
+  const draft = {
+    operation_id: "first-write",
+    updates: [
+      {
+        id: "notes",
+        title: "Notes",
+        description: "Notes",
+        topic: "General",
+        summary: "Writer edit",
+        body: "A revision.\n",
+        expected_revision_id: initial.current("notes").revision_id,
+      },
+    ],
+  };
+  fs.appendFileSync(path.join(repo, "wiki/notes.md"), "Another edit.\n");
+  git(repo, ["commit", "-am", "Concurrent edit"]);
+  await assert.rejects(writer.save(draft), { code: "REVISION_CONFLICT" });
+  draft.updates[0].expected_revision_id = new GitWiki(repo).current(
+    "notes",
+  ).revision_id;
+  assert.equal((await writer.save(draft)).state, "saved");
+  assert.equal((await writer.save(draft)).state, "already-saved");
+  assert.equal(initial.current("notes").number, 1);
+  assert.equal(new GitWiki(repo).current("notes").number, 3);
+});
+
+test("Prepared integrity checks are bound to Git object bytes even when HEAD is unchanged", (t) => {
+  const { repo, dir } = seedRepo(t);
+  execFileSync("python3", [
+    "scripts/lifecycle.py",
+    "prepare-startup",
+    "--root",
+    dir,
+    "--node",
+    process.execPath,
+  ]);
+  const matches = () =>
+    execFileSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        "from scripts.lifecycle import Path,prepared_git_matches;import sys;print(prepared_git_matches(Path(sys.argv[1])))",
+        dir,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+  assert.equal(matches(), "True");
+  const blob = git(repo, ["rev-parse", "HEAD:wiki/notes.md"]);
+  const file = path.join(repo, ".git/objects", blob.slice(0, 2), blob.slice(2));
+  const bytes = fs.readFileSync(file);
+  fs.chmodSync(file, 0o600);
+  bytes[10] ^= 1;
+  fs.writeFileSync(file, bytes);
+  assert.equal(matches(), "False");
 });

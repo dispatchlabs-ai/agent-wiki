@@ -374,20 +374,57 @@ function attribution(id, ref, receipts, blob) {
   };
 }
 
+// Store only derived Markdown links and history. Current articles always come
+// from Git. Bump the format when the link parser or history rules change.
+function loadProjection(filename) {
+  if (!filename) return null;
+  try {
+    const raw = fs.readFileSync(filename, "utf8");
+    const payload = raw.slice(65);
+    if (raw.slice(0, 65) !== sha(payload) + "\n") return null;
+    const { version, head, links, histories } = JSON.parse(payload);
+    if (version !== 1 || !/^[0-9a-f]{40}$/.test(head)) return null;
+    return { head, links: new Map(links), histories: new Map(histories) };
+  } catch {
+    // A missing, torn or obsolete projection is disposable.
+    return null;
+  }
+}
+
 export class GitWiki {
-  constructor(repo = wikiRepo()) {
+  constructor(repo = wikiRepo(), projection = null) {
     this.repo = repo;
     this.head = null;
     this.pages = new Map();
     this.histories = new Map();
     this.attributions = new Map();
     this.fileInfo = new Map();
-    this.linkCache = new Map();
+    this.projection = projection;
+    const saved = loadProjection(projection);
+    this.linkCache = saved?.links || new Map();
     this.warnings = [];
     this.revisionCache = new Map();
-    this.refresh();
+    this.refresh(saved);
   }
-  refresh() {
+  // Workers copy the current committed tree, never authorization, revision
+  // caches or the serving reader's responsibility to publish the projection.
+  writerSnapshot() {
+    const { repo, head, pages, histories, fileInfo, linkCache, warnings } =
+      this;
+    return {
+      repo,
+      head,
+      pages,
+      histories,
+      fileInfo,
+      linkCache,
+      warnings,
+      projection: null,
+      attributions: new Map(),
+      revisionCache: new Map(),
+    };
+  }
+  refresh(saved = null) {
     const head = git(this.repo, ["rev-parse", "HEAD"]);
     if (head === this.head) return false;
     const warnings = [];
@@ -474,7 +511,10 @@ export class GitWiki {
     }
     let histories;
     let log = null;
-    if (this.head) {
+    if (saved?.head === head) {
+      histories = saved.histories;
+      log = "";
+    } else if (this.head) {
       try {
         const chain = git(this.repo, [
           "rev-list",
@@ -552,6 +592,27 @@ export class GitWiki {
       [...histories].map(([id, history]) => [id, history.at(-1)]),
     );
     this.head = head;
+    if (this.projection && saved?.head !== head) {
+      const temp = this.projection + "." + randomUUID();
+      try {
+        const payload = JSON.stringify({
+          version: 1,
+          head,
+          links: [...linkCache],
+          histories: [...histories],
+        });
+        fs.writeFileSync(temp, sha(payload) + "\n" + payload, {
+          flag: "wx",
+          mode: 0o600,
+        });
+        fs.renameSync(temp, this.projection);
+      } catch {
+        try {
+          fs.unlinkSync(temp);
+        } catch {}
+        console.warn("Could not persist the disposable article projection");
+      }
+    }
     return true;
   }
   attributionKey(id, ref) {

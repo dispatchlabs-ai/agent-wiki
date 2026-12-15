@@ -322,7 +322,7 @@ locals {
       interval    = 30
       timeout     = 5
       retries     = 3
-      startPeriod = 60
+      startPeriod = min(var.health_check_grace_period_seconds, 300)
     }
   })
 }

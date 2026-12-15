@@ -1,9 +1,16 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { performance } from "node:perf_hooks";
+import { GitWiki } from "./git-wiki.mjs";
 import { GitEditor } from "./editor.mjs";
 import { WikiError } from "./errors.mjs";
 
 const editor = new GitEditor(workerData.repo, workerData.options);
+// GitEditor refreshes under the writer lock before validating or publishing.
+if (workerData.snapshot)
+  editor.snapshot = Object.assign(
+    Object.create(GitWiki.prototype),
+    workerData.snapshot,
+  );
 // The controller sends only one save at a time, including across async evidence
 // checks. Synchronous Git and SQLite work stays off the HTTP event loop.
 parentPort.on("message", async ({ kind, draft, credentials, deadline }) => {

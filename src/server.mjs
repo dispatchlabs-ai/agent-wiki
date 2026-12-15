@@ -209,7 +209,10 @@ export function createWiki({
   const traceSearches = traceSearchPool || new TraceSearchPool();
   const previews = new PreviewRenderer();
   const articleMedia = new ArticleMediaStore(articleMediaRoot);
-  const wiki = new GitWiki(repo);
+  const wiki = new GitWiki(
+    repo,
+    database === ":memory:" ? null : database + ".projection",
+  );
   // A temporary on-disk projection lets the refresh worker and serving reader
   // share SQLite's WAL, including when an embedding requests an ephemeral index.
   const temporaryIndex =
@@ -228,11 +231,15 @@ export function createWiki({
       fs.rmSync(temporaryIndex, { recursive: true, force: true });
     throw error;
   }
-  const writer = new Writer(repo, {
-    control: control?.filename,
-    evidenceUrl,
-    push,
-  });
+  const writer = new Writer(
+    repo,
+    {
+      control: control?.filename,
+      evidenceUrl,
+      push,
+    },
+    wiki,
+  );
   const articleRefresh = new ArticleRefresh(wiki, database),
     citations = new ArticleCitations(),
     cache = new Map(),

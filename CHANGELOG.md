@@ -1,6 +1,12 @@
 # Changelog
 
-## [0.13.0-rc.1] - 2026-12-15
+## [0.13.0-rc.2] - 2026-12-15
+
+### Performance
+
+- Before replacing a managed server, run the candidate’s `prepare-startup --root /data` with the content mount read-only and the private search directory writable. It needs no control database or credentials. Use the same Git build for preparation and serving. If a write races verification, repeat preparation or allow a full check on startup.
+- Startup compares the repository bytes against a completed integrity check. Missing or stale receipts trigger full verification. Backups, restoration and maintenance always run their original checks. With `WIKI_DATABASE=/data/search/wiki.sqlite3`, the server can also reuse the prepared link and revision data. Current articles always come from Git.
+- The first write reuses the serving snapshot and rechecks the commit and permissions under the writer lock. The AWS service module now defaults to a five-minute health grace period for cold starts.
 
 ### Added
 
