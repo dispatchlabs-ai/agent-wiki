@@ -26,6 +26,14 @@ Generate a new pair at a fresh filename with the **same agent ID**. Approve the 
 
 Transfer ownership to another active person under **Manage**. Existing browser grants and delegated access retain the permissions they need until revoked. Disabling a person ends that person's sessions, approvals and delegated access. Independent machines continue operating. Disable the agent to stop all its runs. Revoke individual keys to retire them permanently.
 
+## Routine administration
+
+Use **Access → Accounts** on the running service for account creation, key approval, transfer and revocation. Keep direct storage tools for initial setup and offline recovery. Software upgrades do not require new keys, new client IDs or a second approval.
+
+- Give each independently managed workload its own agent. Use separate keys and labels for each installation. Grant only the role and tools needed. Check the available tools from that installation before putting it into use.
+- When a person leaves, inventory their installations first. Transfer continuing workloads to an active owner and rotate keys the departing person could access. Revoke keys on their devices and disable retired agents. Disable the person and confirm their sessions and delegated access have ended. Verify both the denial and the continuing workloads.
+- On an unexpected authorization failure, check account status, scope, key expiry and revocation. Never bypass a denial by silently registering a new installation.
+
 ## Manager CLI and HTTP
 
 The CLI requires a human manager session, available through `login --url URL --email EMAIL --password-stdin` when local login is enabled. For federated sign-in, use the browser. Application OAuth grants and machine tokens cannot administer accounts.
@@ -58,6 +66,12 @@ The manager directory is available at `GET /api/access`. Session-authenticated r
 Keep the control database, origin and saved profiles in place during the normal software upgrade. Existing OAuth grants keep their original agent and tool restrictions. An installation with `WIKI_OAUTH_DEFAULT_AGENT` keeps using it for new approvals. Other new approvals use a built-in connection account bounded by both the approving person and the approved scopes. No client re-enrollment or change of MCP address is required.
 
 Before upgrading, verify a current backup and inventory independent keys, including those on personal devices. Drain in-flight writes and token refreshes before replacing the single writer. After startup, verify a saved session, an existing application through a token renewal, and an existing machine through a read and an attributed edit. Compare the tools available before and after. Test new approvals separately. The `wiki:write` scope includes article deletion.
+
+### Startup checks
+
+Allow time for a full Git integrity check and search index rebuild on the site's actual storage. The service health grace period and the container's initial check period are separate settings. Check both in the deployed infrastructure. An application image update does not change a pinned infrastructure module. Preserve longer site-specific grace periods.
+
+For a planned replacement, stage the verified image. Run `agent-wiki prepare-startup --root /data` from that image while the current server remains online, with read-only content and a writable private `/data/search`. No network or control database is required. Set `WIKI_DATABASE=/data/search/wiki.sqlite3` on the serving container to reuse the projection. If Git changes, repeat preparation or allow full verification at startup. Never share the writer role between two servers. Check health, image identity and an authenticated read before declaring success.
 
 ### Returning to 0.12.0
 
