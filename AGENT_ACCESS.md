@@ -56,3 +56,9 @@ The manager directory is available at `GET /api/access`. Session-authenticated r
 ## Upgrade existing installations
 
 Keep the control database, origin and saved profiles in place during the normal software upgrade. Existing OAuth grants keep their original agent and tool restrictions. An installation with `WIKI_OAUTH_DEFAULT_AGENT` keeps using it for new approvals. Other new approvals use a built-in connection account bounded by both the approving person and the approved scopes. No client re-enrollment or change of MCP address is required.
+
+Before upgrading, verify a current backup and inventory independent keys, including those on personal devices. Drain in-flight writes and token refreshes before replacing the single writer. After startup, verify a saved session, an existing application through a token renewal, and an existing machine through a read and an attributed edit. Compare the tools available before and after. Test new approvals separately. The `wiki:write` scope includes article deletion.
+
+### Returning to 0.12.0
+
+Keep the previous image and current data. Stop the new server before starting the previous one. A pre-upgrade machine key with its original active owner can start a fresh run on 0.12.0. Restart that machine’s MCP client if its run began on the newer server. The older server can reject newly registered keys and transferred installations, and lacks support for the built-in application’s tool selection. Prefer a forward fix once these features are in use. Avoid restoring a stale control database to change versions. It can undo revocations and discard rotated credentials.

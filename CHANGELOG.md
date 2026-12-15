@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.13.0-rc.1] - 2026-12-15
 
 ### Added
 
@@ -8,6 +8,8 @@
 - The bundled MCP client starts a new independent run when the previous run reaches its scheduled lifetime.
 
 ### Upgrade
+
+See [upgrade checks and rollback limits](AGENT_ACCESS.md#upgrade-existing-installations).
 
 - Keep the existing control database, public origin and client profiles. The wiki adds installation metadata for eligible independent keys. It preserves existing keys, grants, scopes, sessions, refresh tokens and runs. No enrollment command is needed.
 - Disabling a person still ends their sessions, OAuth connections and delegated work. Independent machines continue under the agent’s own access. To stop those machines, disable the agent or revoke its keys.

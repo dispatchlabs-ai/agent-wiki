@@ -173,7 +173,9 @@ export function Account({ local }) {
 export function ConnectionConsent({ actor, request, params, csrf, scopes }) {
   const allowed = scopes.includes("wiki:read");
   const access = [
-    scopes.includes("wiki:write") ? "read and edit articles" : "read articles",
+    scopes.includes("wiki:write")
+      ? "read, edit, and delete articles"
+      : "read articles",
     scopes.includes("wiki:trace") && "read original conversations",
   ]
     .filter(Boolean)

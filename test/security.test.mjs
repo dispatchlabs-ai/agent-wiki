@@ -520,7 +520,7 @@ test("Connecting needs no agent choice: each connection is bounded by the approv
     );
     assert.match(
       editorScreen,
-      /It can read and edit articles and read original conversations\./,
+      /It can read, edit, and delete articles and read original conversations\./,
     );
     assert.doesNotMatch(
       editorScreen,
@@ -704,7 +704,7 @@ test("HTTP: one approval connects an application, which gets the person's tools 
   assert.equal(consent.status, 200);
   const consentHtml = await consent.text();
   assert.match(consentHtml, /Connect to the wiki/);
-  assert.match(consentHtml, /It can read and edit articles\./);
+  assert.match(consentHtml, /It can read, edit, and delete articles\./);
   assert.match(consentHtml, /Desktop &lt;App&gt;/);
   assert.doesNotMatch(consentHtml, /Choose an agent|type="radio"|<App>/);
 
