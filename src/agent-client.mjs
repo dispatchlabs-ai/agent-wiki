@@ -51,6 +51,7 @@ export class AgentCredential {
     this.origin = url.origin;
     this.now = now;
     this.run = null;
+    this.runDeadline = Infinity;
     this.accessToken = null;
     this.expires = 0;
     this.pending = null;
@@ -103,6 +104,12 @@ export class AgentCredential {
           (this.run && result.wiki_run !== this.run)
         )
           throw Error("Wiki token changed run identity");
+        if (
+          !this.run &&
+          Number.isSafeInteger(result.wiki_run_lifetime) &&
+          result.wiki_run_lifetime > 0
+        )
+          this.runDeadline = this.now() + result.wiki_run_lifetime * 1000;
         this.run = result.wiki_run;
       }
       return response;
@@ -120,6 +127,12 @@ export class AgentCredential {
     return this.accessToken;
   }
   async renew() {
+    // Only cross a scheduled independent run boundary. Never turn a 401,
+    // interrupted call or revoked run into an automatic new run.
+    if (this.run && this.now() >= this.runDeadline) {
+      this.run = null;
+      this.runDeadline = Infinity;
+    }
     const provider = new PrivateKeyJwtProvider({
       clientId: this.config.agent,
       privateKey: this.privateKey,

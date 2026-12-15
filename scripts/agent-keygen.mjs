@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { thumbprintInput } from "../src/agent-registration.mjs";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -117,6 +118,9 @@ console.log(
   JSON.stringify({
     config: filename,
     publicRegistration: publicFile,
+    fingerprint: createHash("sha256")
+      .update(thumbprintInput(registration.publicKey))
+      .digest("base64url"),
     privateKeyFile: keyFile,
     agent,
     key,

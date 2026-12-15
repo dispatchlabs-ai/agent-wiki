@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- Managers can create accounts, assign roles, transfer agent ownership, and add or revoke machine credentials on the running wiki. Use **Access → Accounts → Manage** or the [manager CLI](AGENT_ACCESS.md). Machines can overlap during rotation.
+- The bundled MCP client starts a new independent run when the previous run reaches its scheduled lifetime.
+
+### Upgrade
+
+- Keep the existing control database, public origin and client profiles. The wiki adds installation metadata for eligible independent keys. It preserves existing keys, grants, scopes, sessions, refresh tokens and runs. No enrollment command is needed.
+- Disabling a person still ends their sessions, OAuth connections and delegated work. Independent machines continue under the agent’s own access. To stop those machines, disable the agent or revoke its keys.
+
+### Changed
+
+- Connecting an application by signing in no longer asks the person to choose an agent. They approve once, and the connection acts within their own current wiki role. It is offered every tool that role and its scopes allow, and article history credits its edits to the person and names the application.
+- Installations that set `WIKI_OAUTH_DEFAULT_AGENT` keep connecting through that agent and its tool list. All others use a built-in agent that the wiki creates on the first approval. A manager can lower its role to cap every connected application, or disable it to disconnect them all. Existing connections keep working unchanged.
+- Omitted scopes keep their previous defaults. `wiki:trace` is not granted where conversations are disabled.
+
 ## [0.12.0] - 2026-12-05
 
 ### Security

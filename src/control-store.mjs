@@ -555,7 +555,7 @@ export class ControlStore {
         if (tables.has("agent_runs"))
           this.db
             .prepare(
-              "UPDATE agent_runs SET active=0 WHERE initiator=? OR agent=?",
+              "UPDATE agent_runs SET active=0 WHERE (initiator=? AND (mode='delegated' OR runtime_key IS NULL)) OR agent=?",
             )
             .run(principal, principal);
         if (tables.has("agent_delegations"))

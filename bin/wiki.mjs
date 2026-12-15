@@ -12,6 +12,7 @@ import {
   writeProfile,
 } from "../src/api-client.mjs";
 import { createWikiTools } from "../public/wiki-tools.js";
+import { publicRegistration } from "../src/agent-registration.mjs";
 import { browserLogin } from "../src/cli-login.mjs";
 import { WikiError } from "../src/errors.mjs";
 
@@ -20,14 +21,21 @@ Usage: node bin/wiki.mjs <command> [arguments] [--json] [--config FILE]
 New installation: npm run setup:help (Python 3; prints setup steps, changes nothing).
 
   login --url https://wiki.example.org [--scope 'wiki:read wiki:trace wiki:write']
-      Prints a browser authorization URL. Choose an explicitly shared agent.
+      Prints a browser authorization URL. Approve the connection there.
   login --url URL --email EMAIL --password-stdin
       Signs in as your local human account. Password is read only from stdin.
       Add --second-factor-file FILE for a private authenticator/recovery code file.
-  login --connection FILE       Uses an operator-enrolled machine connection.
+  login --connection FILE       Uses an enrolled machine connection.
   logout                       Revokes this login; removes the local profile.
   logout --forget              Removes only the profile after an unrecoverable login.
   whoami                       Shows the authenticated actor and authority.
+  accounts                     Show accounts and connections (manager session).
+  create-agent --file JSON      Supply name, role and definition.
+  connect-agent ID --file PUBLIC.json --label NAME
+      Approve a new machine or an overlapping replacement key for this agent.
+  revoke-key ID --key KEY       Revoke one key and its tokens immediately.
+  transfer-agent ID --owner PERSON_ID
+      Transfer administration to an active person, preserving connections.
   search QUERY                 Search articles [--limit N --offset N --topic T].
   read ID [--revision N]        Read current or historical article Markdown.
       [--section ANCHOR] [--fields title,body] selects a partial read.
@@ -71,6 +79,9 @@ try {
       config: { type: "string" },
       url: { type: "string" },
       connection: { type: "string" },
+      label: { type: "string" },
+      owner: { type: "string" },
+      key: { type: "string" },
       email: { type: "string" },
       "password-stdin": { type: "boolean" },
       "second-factor-file": { type: "string" },
@@ -234,6 +245,50 @@ try {
             profile.kind === "session" ? "/api/me" : "/api/agent/run",
           );
           return identity;
+        }
+        if (
+          [
+            "accounts",
+            "create-agent",
+            "connect-agent",
+            "revoke-key",
+            "transfer-agent",
+          ].includes(command)
+        ) {
+          if (profile.kind !== "session")
+            throw new WikiError(
+              "SESSION_REQUIRED",
+              "Use a human manager session. Agent credentials and OAuth grants cannot administer accounts.",
+              403,
+            );
+          if (command === "accounts") return api.request("/api/access");
+          if (command === "create-agent") {
+            const { name, role, definition } = JSON.parse(file());
+            return api.request("/api/agents", {
+              action: "create",
+              name,
+              role,
+              definition,
+            });
+          }
+          id();
+          const body =
+            command === "connect-agent"
+              ? {
+                  action: "connect",
+                  label: values.label,
+                  registration: publicRegistration(
+                    JSON.parse(file()),
+                    argument,
+                  ),
+                }
+              : command === "transfer-agent"
+                ? { action: "transfer", owner: values.owner }
+                : { action: "revoke-key", key: values.key };
+          return api.request("/api/access/agents", {
+            ...body,
+            agent: argument,
+          });
         }
         const query = new URLSearchParams();
         for (const key of ["limit", "offset", "topic"])

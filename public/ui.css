@@ -1596,3 +1596,68 @@ html[data-theme="dark"] .mode-toggle .theme-moon {
     display: none;
   }
 }
+
+.access-tabs [role="tablist"] {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.access-pair code,
+.access-installation code,
+.access-identity code {
+  display: block;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.access-installation,
+.access-identity {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+  padding: 14px;
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.access-installation small,
+.access-identity small {
+  display: block;
+  color: var(--color-muted);
+}
+.access-installation button,
+.access-pair details button {
+  justify-self: start;
+  margin-top: 8px;
+}
+.access-pair summary,
+.access-installation summary,
+.agent-dialog summary {
+  cursor: pointer;
+}
+.access-pair p {
+  margin: 0;
+}
+.access-pair details p,
+.access-pair code {
+  margin: 12px 0;
+}
+.access-pair details label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.access-pair input[type="checkbox"] {
+  width: auto;
+  min-height: 0;
+}
+.access-page .invite-account {
+  margin-bottom: 24px;
+}
+.access-page .invite-account button {
+  margin-top: 8px;
+}
+.access-section-heading {
+  flex-wrap: wrap;
+}

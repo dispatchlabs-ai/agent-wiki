@@ -105,7 +105,7 @@ const receipt = {
     initiator: {
       ...string,
       description:
-        "Recorded human initiator of an agent save, when available. Older receipts may omit this field.",
+        "Recorded initiator of an agent save, when available. Older receipts may omit this field.",
     },
     state: { enum: ["saved", "already-saved"] },
     commit: string,
@@ -253,13 +253,78 @@ const requestSchemas = {
       fields({ action: { const: "remove" }, factor: string }),
     ],
   },
+  "access.principal": fields({
+    principal: string,
+    active: { type: "boolean" },
+  }),
+  "access.agent": {
+    oneOf: [
+      fields({
+        action: { const: "connect" },
+        agent: string,
+        label: { type: "string", minLength: 1, maxLength: 100 },
+        registration: fields(
+          {
+            version: { const: 1 },
+            agent: string,
+            key: string,
+            publicKey: fields(
+              {
+                kty: { const: "RSA" },
+                alg: { const: "RS256" },
+                n: string,
+                e: { const: "AQAB" },
+                kid: string,
+              },
+              ["kty", "alg", "n", "e"],
+            ),
+            scope: {
+              type: "array",
+              minItems: 1,
+              maxItems: 1,
+              items: fields({
+                space: { const: "default" },
+                actions: {
+                  type: "array",
+                  items: { enum: ["read", "write", "trace"] },
+                  contains: { const: "read" },
+                },
+              }),
+            },
+            expiresAt: { type: ["string", "null"], format: "date-time" },
+            name: string,
+            definition,
+          },
+          ["version", "agent", "key", "publicKey", "scope", "expiresAt"],
+        ),
+      }),
+      fields(
+        {
+          action: { const: "transfer" },
+          agent: string,
+          owner: string,
+          expectedOwner: string,
+        },
+        ["action", "agent", "owner"],
+      ),
+      fields({ action: { const: "revoke-key" }, agent: string, key: string }),
+    ],
+  },
   "access.grant": fields({
     principal: string,
     role: { enum: [null, "reader", "editor", "manager"] },
   }),
   "agents.manage": {
     oneOf: [
-      fields({ action: { const: "create" }, name: string, definition }),
+      fields(
+        {
+          action: { const: "create" },
+          name: string,
+          definition,
+          role: { enum: [null, "reader", "editor"] },
+        },
+        ["action", "name", "definition"],
+      ),
       fields({ action: { const: "configure" }, agent: string, definition }),
       fields({
         action: { const: "permission" },
@@ -503,6 +568,20 @@ export function openAPI() {
     ],
     [
       "post",
+      "/api/access/agents",
+      "access.agent",
+      "manager",
+      "Approve an independent public registration on an existing account, revoke one key or transfer ownership. Rotate by adding a fresh key before revoking the old one. Session CSRF required.",
+    ],
+    [
+      "post",
+      "/api/access/principals",
+      "access.principal",
+      "manager",
+      "Disable or re-enable a human or agent. Independent installations survive human offboarding. Session CSRF required.",
+    ],
+    [
+      "post",
       "/api/access/invitations",
       "accounts.invite",
       "manager",
@@ -662,7 +741,8 @@ export function openAPI() {
     }
     if (id === "agents.manage")
       spec.responses["201"] = {
-        description: "Created agent definition; no implicit content grant",
+        description:
+          "Created agent definition. Only managers may include an initial role.",
         content: content(object),
       };
     if (id === "articles.catalog")
@@ -969,6 +1049,22 @@ const schemas = {
         tools: { type: ["array", "null"], items: string },
         grants: array(),
         manage: boolean,
+        active: boolean,
+        builtin: boolean,
+        connections: array(
+          record({
+            key: string,
+            label: nullableString,
+            active: boolean,
+            mode: string,
+            scope: array(),
+            fingerprint: string,
+            created: { type: ["integer", "null"] },
+            lastRun: { type: ["integer", "null"] },
+            expires: { type: ["integer", "null"] },
+            approvedBy: nullableString,
+          }),
+        ),
       }),
     ),
   }),
@@ -1013,6 +1109,7 @@ const schemas = {
       scope: string,
       refresh_token: string,
       wiki_run: string,
+      wiki_run_lifetime: integer,
     },
     ["access_token", "token_type", "expires_in"],
   ),
@@ -1183,6 +1280,8 @@ function completeContract(paths) {
       ],
     },
     "access.list": ref("Access"),
+    "access.agent": record({ saved: { const: true } }),
+    "access.principal": record({ saved: { const: true } }),
     "access.grant": record({ saved: { const: true } }),
     "accounts.invite": record({ id: string, url: string }),
     "accounts.login": ref("SignIn"),
@@ -1243,7 +1342,7 @@ function completeContract(paths) {
     "/oauth/authorize",
     "oauth.consent",
     "human",
-    "Show the registered client's request and explicitly select an invokable agent. A signed-out browser is sent through sign-in.",
+    "Show the registered client's requested access for one approval by the signed-in person. A signed-out browser is sent through sign-in.",
   );
   consent.parameters = parameters(
     { properties: oauthRequest, required: oauthRequired },
@@ -1266,7 +1365,6 @@ function completeContract(paths) {
           {
             ...oauthRequest,
             csrf: string,
-            agent: string,
             decision: { enum: ["allow", "deny"] },
           },
           [...oauthRequired, "csrf", "decision"],

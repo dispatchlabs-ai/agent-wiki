@@ -1,3 +1,4 @@
+import { connectedApp } from "./agent-store.mjs";
 import { shell, escape } from "./render.mjs";
 
 /** Manager-only directory. Reading an agent does not confer permission to use it. */
@@ -39,18 +40,22 @@ export function accessDirectory(agents, actor) {
   }
   const directory = agents.db
     .prepare(
-      `SELECT p.id,p.name,a.owner,a.definition,d.config,g.role,
+      `SELECT p.id,p.name,p.active,a.owner,a.definition,d.config,g.role,
       (SELECT actor FROM audit WHERE action='agent:create' AND target=p.id ORDER BY id LIMIT 1) AS creator
     FROM principals p LEFT JOIN agents a ON a.id=p.id
     LEFT JOIN agent_definitions d ON d.id=a.definition
     LEFT JOIN grants g ON g.principal=p.id AND g.space='default'
-    WHERE p.kind='agent' AND p.active=1 ORDER BY p.name,p.id`,
+    WHERE p.kind='agent' ORDER BY p.name,p.id`,
     )
     .all()
     .map((a) => ({
       id: a.id,
       name: a.name,
       role: a.role,
+      // The agent applications connect as when people approve them by sign-in.
+      builtin: a.id === connectedApp,
+      active: !!a.active,
+      connections: agents.connections(a.id),
       creator:
         people.get(a.creator) ||
         (a.creator === "operator"
@@ -60,7 +65,10 @@ export function accessDirectory(agents, actor) {
       tools: a.config ? JSON.parse(a.config).tools : null,
       grants: permissions.get(a.id) || [],
       // Preserve agent ownership/sharing authority, even for a wiki manager.
-      manage: !!a.definition && agents.allowed(actor, a.id, "manage-access"),
+      manage:
+        !!a.active &&
+        !!a.definition &&
+        agents.allowed(actor, a.id, "manage-access"),
     }));
   const connections = agents.db
     .prepare(

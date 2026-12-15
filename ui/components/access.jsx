@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { Button, Badge, Field } from "./primitives.mjs";
 import { Dialog, DialogContent, DialogTitle } from "./dialog.jsx";
+import { Connections, ConnectForm } from "./agent-connections.jsx";
 import { Definition, Icon } from "./agents.jsx";
 
 const roles = {
@@ -56,7 +57,7 @@ export function AccessApp({ initial }) {
   const [view, setView] = useState(
     ["#agents", "#groups", "#connections"].includes(location.hash)
       ? location.hash.slice(1)
-      : "people",
+      : "accounts",
   );
   const [selectedId, setSelectedId] = useState(initial.agents[0]?.id);
   const [query, setQuery] = useState("");
@@ -65,6 +66,9 @@ export function AccessApp({ initial }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [filter, setFilter] = useState("");
+  const [accountKind, setAccountKind] = useState("agent");
+  const [revoking, setRevoking] = useState(null);
   const [savedPerson, setSavedPerson] = useState(null);
   const [inviteLink, setInviteLink] = useState("");
   const detailHeading = useRef(null);
@@ -79,6 +83,19 @@ export function AccessApp({ initial }) {
         .includes(query.toLocaleLowerCase()),
   );
 
+  const accounts = data.principals.filter((p) =>
+    [p.name, p.email, p.id, p.kind, p.role]
+      .join(" ")
+      .toLocaleLowerCase()
+      .includes(filter.toLocaleLowerCase()),
+  );
+  function showAgent(id) {
+    setView("agents");
+    history.replaceState(null, "", "#agents");
+    setQuery("");
+    setRole("all");
+    selectAgent(id);
+  }
   function open(kind) {
     setError("");
     setNotice("");
@@ -120,11 +137,12 @@ export function AccessApp({ initial }) {
         );
       const directory = await refreshed.json();
       setData((current) => ({ ...current, ...directory }));
-      if (fields.action === "create") {
-        setView("agents");
-        setQuery("");
-        setRole("all");
-        setSelectedId(result.id);
+      if (url === "/api/agents" && fields.action === "create")
+        showAgent(result.id);
+      if (url === "/api/access/invitations") {
+        setFilter("");
+        setView("accounts");
+        history.replaceState(null, "", "#accounts");
       }
       if (url === "/api/access") setSavedPerson(fields.principal);
       setNotice(message);
@@ -151,9 +169,15 @@ export function AccessApp({ initial }) {
     <div className="access-workspace">
       <header className="access-heading">
         <h1>Access</h1>
-        {view === "agents" && (
-          <Button variant="primary" onClick={() => open("create")}>
-            ＋ Create agent
+        {(view === "agents" || view === "accounts") && (
+          <Button
+            variant="primary"
+            onClick={() => {
+              setAccountKind("agent");
+              open("create");
+            }}
+          >
+            ＋ Add account
           </Button>
         )}
       </header>
@@ -168,7 +192,7 @@ export function AccessApp({ initial }) {
         }}
       >
         <Tabs.List aria-label="Access directory">
-          <Tabs.Tab value="people">People</Tabs.Tab>
+          <Tabs.Tab value="accounts">Accounts</Tabs.Tab>
           <Tabs.Tab value="groups">Groups</Tabs.Tab>
           <Tabs.Tab value="agents">Agents</Tabs.Tab>
           <Tabs.Tab value="connections">
@@ -177,51 +201,37 @@ export function AccessApp({ initial }) {
               `(${data.connections.length})`}
           </Tabs.Tab>
         </Tabs.List>
-        <Tabs.Panel value="people">
-          {data.localLogin && (
-            <details className="invite-account">
-              <summary>Invite someone without Google</summary>
-              <form
-                id="invite-local"
-                onSubmit={async (event) => {
-                  event.preventDefault();
-                  const form = event.currentTarget;
-                  if (
-                    await mutate(
-                      "/api/access/invitations",
-                      Object.fromEntries(new FormData(form)),
-                      {
-                        message:
-                          "Setup link created. Share it privately with this person.",
-                      },
-                    )
-                  )
-                    form.reset();
-                }}
+        <Tabs.Panel value="accounts">
+          {inviteLink && (
+            <div className="invite-account" role="status">
+              <Field
+                label="Private setup link"
+                hint="Share it privately. This link expires in 24 hours. Grant wiki access separately."
               >
-                <fieldset disabled={busy}>
-                  <Field label="Name">
-                    <input name="name" required maxLength={200} />
-                  </Field>
-                  <Field label="Email">
-                    <input name="email" type="email" required maxLength={254} />
-                  </Field>
-                  <Button type="submit">Create setup link</Button>
-                </fieldset>
-                {inviteLink && (
-                  <Field label="Private setup link">
-                    <input readOnly value={inviteLink} />
-                  </Field>
-                )}
-              </form>
-              <p>
-                The setup link expires in 24 hours. Grant wiki access
-                separately.
-              </p>
-            </details>
+                <input
+                  readOnly
+                  value={inviteLink}
+                  onFocus={(event) => event.target.select()}
+                />
+              </Field>
+              <Button onClick={() => setInviteLink("")}>Dismiss</Button>
+            </div>
           )}
           <div id="access" className="access-people">
-            {people.map((p) => (
+            <div className="access-toolbar">
+              <h2>People and agents</h2>
+              <input
+                type="search"
+                aria-label="Search accounts"
+                placeholder="Search accounts"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+            </div>
+            {!accounts.length && (
+              <p className="access-empty">No matching accounts.</p>
+            )}
+            {accounts.map((p) => (
               <form
                 key={`${p.id}:${p.issuer}:${p.subject}`}
                 onSubmit={(event) => {
@@ -238,9 +248,12 @@ export function AccessApp({ initial }) {
                     {!p.active && <small> (disabled)</small>}
                   </strong>
                   <small>
-                    {p.issuer === "urn:agentic-wiki:local"
-                      ? `Wiki account · ${p.email}${p.local_ready ? "" : " · awaiting setup"}`
-                      : `${provider(p)} · ${p.email || p.subject || p.id}`}
+                    {p.kind === "human" && "Human · "}
+                    {p.kind === "agent"
+                      ? "Agent · " + p.id
+                      : p.issuer === "urn:agentic-wiki:local"
+                        ? `Wiki account · ${p.email}${p.local_ready ? "" : " · awaiting setup"}`
+                        : `${provider(p)} · ${p.email || p.subject || p.id}`}
                     {p.effectiveRole && p.effectiveRole !== p.role
                       ? ` · Effective: ${roles[p.effectiveRole]}`
                       : ""}
@@ -253,10 +266,15 @@ export function AccessApp({ initial }) {
                     aria-label={`${p.name} access`}
                     defaultValue={p.role || ""}
                   >
-                    <RoleOptions human />
+                    <RoleOptions human={p.kind === "human"} />
                   </select>
                   <Button type="submit">Save access</Button>
                 </fieldset>
+                {p.kind === "agent" && (
+                  <Button disabled={busy} onClick={() => showAgent(p.id)}>
+                    Manage
+                  </Button>
+                )}
                 <Button
                   variant={p.active ? "danger" : "secondary"}
                   disabled={busy}
@@ -266,7 +284,7 @@ export function AccessApp({ initial }) {
                       { principal: p.id, active: !p.active },
                       {
                         message: p.active
-                          ? `${p.name} disabled and active sessions/connections revoked.`
+                          ? `${p.name} disabled. Independent credentials of other accounts are unchanged.`
                           : `${p.name} re-enabled.`,
                       },
                     )
@@ -462,11 +480,14 @@ export function AccessApp({ initial }) {
                           <span className="access-agent-icon">
                             <Icon />
                           </span>
-                          <span>{a.name}</span>
+                          <span>
+                            {a.name}
+                            {!a.active && " (disabled)"}
+                          </span>
                         </button>
                       </td>
                       <td>
-                        <Person person={a.creator} />
+                        {a.builtin ? "Built in" : <Person person={a.creator} />}
                       </td>
                       <td>{roles[a.role] || "None"}</td>
                     </tr>
@@ -489,8 +510,22 @@ export function AccessApp({ initial }) {
               >
                 <h2 ref={detailHeading} tabIndex={-1}>
                   {selected.name}
+                  {!selected.active && " (disabled)"}
                 </h2>
-                <dl className="access-metadata">
+                {!selected.builtin && (
+                  <div className="access-identity">
+                    <small>Agent ID</small>
+                    <code>{selected.id}</code>
+                  </div>
+                )}
+                {selected.builtin && (
+                  <p className="access-muted">
+                    Applications that people connect by signing in use this
+                    agent. Each connection is limited to that person’s own wiki
+                    access, and to the access set here.
+                  </p>
+                )}
+                <dl className="access-metadata" hidden={selected.builtin}>
                   <div>
                     <dt>Created by</dt>
                     <dd>
@@ -532,7 +567,7 @@ export function AccessApp({ initial }) {
                       });
                     }}
                   >
-                    <fieldset disabled={busy}>
+                    <fieldset disabled={busy || !selected.active}>
                       <Field label="Wiki access">
                         <select
                           key={selected.role || "none"}
@@ -548,66 +583,93 @@ export function AccessApp({ initial }) {
                     </fieldset>
                   </form>
                 </section>
-                <section>
-                  <div className="access-section-heading">
-                    <h3>Who can use this agent</h3>
-                    {selected.manage && (
-                      <Button onClick={() => open("share")}>
-                        ＋ Add person
-                      </Button>
-                    )}
-                  </div>
-                  <ul className="access-grants">
-                    {selected.owner && (
-                      <li>
-                        <Person person={selected.owner} />
-                        <Badge>Owner</Badge>
-                      </li>
-                    )}
-                    {selected.grants.map((g) => (
-                      <li key={`${g.person?.id}:${g.permission}`}>
-                        <Person person={g.person} />
-                        <Badge>{permissions[g.permission]}</Badge>
-                        {selected.manage && g.person?.active && (
-                          <Button
-                            disabled={busy}
-                            aria-label={`Revoke ${permissions[g.permission]} from ${g.person.name}`}
-                            onClick={() =>
-                              mutate("/api/agents", {
-                                action: "permission",
-                                agent: selected.id,
-                                principal: g.person.id,
-                                permission: g.permission,
-                                enabled: false,
-                              })
-                            }
-                          >
-                            Revoke
+                {!selected.builtin && (
+                  <>
+                    <Connections
+                      agent={selected}
+                      busy={busy}
+                      open={open}
+                      revoke={(c) => {
+                        setRevoking(c);
+                        open("revoke");
+                      }}
+                    />
+                    <section>
+                      <div className="access-section-heading">
+                        <h3>Owner and shared access</h3>
+                        {selected.manage && (
+                          <Button onClick={() => open("share")}>
+                            ＋ Add person
                           </Button>
                         )}
-                      </li>
-                    ))}
-                    {!selected.owner && !selected.grants.length && (
-                      <li className="access-muted">No people are recorded.</li>
-                    )}
-                  </ul>
-                </section>
-                <section>
-                  <h3>Enabled tools</h3>
-                  {selected.tools === null ? (
-                    <p className="access-muted">Not recorded</p>
-                  ) : selected.tools.length ? (
-                    <ul className="access-tools">
-                      {selected.tools.map((tool) => (
-                        <li key={tool}>
-                          <code>{tool}</code>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="access-muted">None</p>
-                  )}
-                </section>
+                      </div>
+                      {selected.active && (
+                        <Button
+                          onClick={() => open("transfer")}
+                          disabled={busy}
+                        >
+                          Transfer ownership
+                        </Button>
+                      )}
+                      <ul className="access-grants">
+                        {selected.owner && (
+                          <li>
+                            <Person person={selected.owner} />
+                            <Badge>Owner</Badge>
+                          </li>
+                        )}
+                        {selected.grants.map((g) => (
+                          <li key={`${g.person?.id}:${g.permission}`}>
+                            <Person person={g.person} />
+                            <Badge>{permissions[g.permission]}</Badge>
+                            {selected.manage && g.person?.active && (
+                              <Button
+                                disabled={busy}
+                                aria-label={`Revoke ${permissions[g.permission]} from ${g.person.name}`}
+                                onClick={() =>
+                                  mutate("/api/agents", {
+                                    action: "permission",
+                                    agent: selected.id,
+                                    principal: g.person.id,
+                                    permission: g.permission,
+                                    enabled: false,
+                                  })
+                                }
+                              >
+                                Revoke
+                              </Button>
+                            )}
+                          </li>
+                        ))}
+                        {!selected.owner && !selected.grants.length && (
+                          <li className="access-muted">
+                            No people are recorded.
+                          </li>
+                        )}
+                      </ul>
+                    </section>
+                    <section>
+                      <h3>Enabled tools</h3>
+                      {selected.builtin ? (
+                        <p className="access-muted">
+                          Every tool the connecting person’s wiki access allows.
+                        </p>
+                      ) : selected.tools === null ? (
+                        <p className="access-muted">Not recorded</p>
+                      ) : selected.tools.length ? (
+                        <ul className="access-tools">
+                          {selected.tools.map((tool) => (
+                            <li key={tool}>
+                              <code>{tool}</code>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="access-muted">None</p>
+                      )}
+                    </section>
+                  </>
+                )}
               </aside>
             )}
           </div>
@@ -673,17 +735,126 @@ export function AccessApp({ initial }) {
       >
         <DialogContent className="agent-dialog" closeLabel="Close dialog">
           <DialogTitle>
-            {dialog === "create" ? "Create agent" : "Add person"}
+            {
+              {
+                create: "Add account",
+                share: "Add person",
+                connect: "Add connection",
+                transfer: "Transfer ownership",
+                revoke: "Revoke connection",
+              }[dialog]
+            }
           </DialogTitle>
+          {dialog === "connect" && (
+            <ConnectForm
+              agent={selected}
+              busy={busy}
+              cancel={() => setDialog(null)}
+              submit={(body) =>
+                mutate("/api/access/agents", body, {
+                  close: true,
+                  message:
+                    "Connection approved. Test it before retiring the previous key.",
+                })
+              }
+            />
+          )}
+          {dialog === "revoke" && (
+            <div>
+              <p>
+                Revoke {revoking.label || revoking.key} for {selected.name}?
+                Active tokens for this key will stop working immediately.
+                Reconnecting requires a new key.
+              </p>
+              <div className="agent-form-actions">
+                <Button onClick={() => setDialog(null)}>Cancel</Button>
+                <Button
+                  variant="danger"
+                  disabled={busy}
+                  onClick={() =>
+                    mutate(
+                      "/api/access/agents",
+                      {
+                        action: "revoke-key",
+                        agent: selected.id,
+                        key: revoking.key,
+                      },
+                      { close: true, message: "Key revoked." },
+                    )
+                  }
+                >
+                  Revoke connection
+                </Button>
+              </div>
+            </div>
+          )}
+          {dialog === "transfer" && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                mutate(
+                  "/api/access/agents",
+                  {
+                    action: "transfer",
+                    agent: selected.id,
+                    owner: new FormData(event.currentTarget).get("owner"),
+                    expectedOwner: selected.owner?.id,
+                  },
+                  { close: true, message: "Ownership transferred." },
+                );
+              }}
+            >
+              <fieldset disabled={busy}>
+                <p>
+                  Transfer {selected.name} from {selected.owner?.name}.
+                  Independent keys stay active. Existing personal connections
+                  and separately shared permissions remain until revoked.
+                </p>
+                <Field label="New owner">
+                  <select name="owner" required defaultValue="">
+                    <option value="" disabled>
+                      Choose a person
+                    </option>
+                    {people
+                      .filter((p) => p.active && p.id !== selected.owner?.id)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} · {identityText(p)}
+                        </option>
+                      ))}
+                  </select>
+                </Field>
+                <div className="agent-form-actions">
+                  <Button onClick={() => setDialog(null)}>Cancel</Button>
+                  <Button type="submit" variant="primary">
+                    Transfer ownership
+                  </Button>
+                </div>
+              </fieldset>
+            </form>
+          )}
           {dialog === "create" && (
             <form
               onSubmit={(event) => {
                 event.preventDefault();
                 const f = Object.fromEntries(new FormData(event.currentTarget));
+                if (accountKind === "human") {
+                  mutate(
+                    "/api/access/invitations",
+                    { name: f.name, email: f.email },
+                    {
+                      close: true,
+                      message:
+                        "Setup link created. Share privately and grant access separately.",
+                    },
+                  );
+                  return;
+                }
                 mutate(
                   "/api/agents",
                   {
                     action: "create",
+                    role: f.role || null,
                     name: f.name,
                     definition: {
                       instructions: f.instructions,
@@ -695,21 +866,72 @@ export function AccessApp({ initial }) {
                   },
                   {
                     close: true,
-                    message: "Agent created. Choose its wiki access.",
+                    message: "Agent created.",
                   },
                 );
               }}
             >
               <fieldset disabled={busy}>
-                <Field label="Name">
-                  <input name="name" required maxLength={200} />
+                <Field label="Account type">
+                  <select
+                    value={accountKind}
+                    onChange={(e) => setAccountKind(e.target.value)}
+                  >
+                    <option value="agent">Agent</option>
+                    <option value="human">Human</option>
+                  </select>
                 </Field>
-                <Definition toolNames={data.toolNames} />
+                {accountKind === "human" && !data.localLogin ? (
+                  <p>
+                    Ask the person to sign in with the configured identity
+                    provider. Their account will appear here so you can grant
+                    access.
+                  </p>
+                ) : (
+                  <>
+                    <Field label="Name">
+                      <input name="name" required maxLength={200} />
+                    </Field>
+                    {accountKind === "agent" ? (
+                      <>
+                        <Field label="Wiki access">
+                          <select name="role" defaultValue="reader">
+                            <RoleOptions />
+                          </select>
+                        </Field>
+                        <details>
+                          <summary>Instructions and enabled tools</summary>
+                          <Definition
+                            config={{
+                              instructions:
+                                "Use the wiki within the approved permissions.",
+                              tools: data.toolNames,
+                            }}
+                            toolNames={data.toolNames}
+                          />
+                        </details>
+                      </>
+                    ) : (
+                      <Field label="Email">
+                        <input
+                          name="email"
+                          type="email"
+                          required
+                          maxLength={254}
+                        />
+                      </Field>
+                    )}
+                  </>
+                )}
                 <div className="agent-form-actions">
                   <Button onClick={() => setDialog(null)}>Cancel</Button>
-                  <Button variant="primary" type="submit">
-                    Create agent
-                  </Button>
+                  {(accountKind === "agent" || data.localLogin) && (
+                    <Button variant="primary" type="submit">
+                      {accountKind === "agent"
+                        ? "Create agent"
+                        : "Create setup link"}
+                    </Button>
+                  )}
                 </div>
               </fieldset>
             </form>

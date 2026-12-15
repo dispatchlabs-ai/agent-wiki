@@ -1,5 +1,6 @@
 import { permits as rolePermits } from "./authorization.mjs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { publicRegistration, thumbprintInput } from "./agent-registration.mjs";
 import { digest, secret } from "./control-store.mjs";
 import { WikiError } from "./errors.mjs";
 
@@ -56,6 +57,13 @@ function expiry(value, now, maximum = 365 * 86400000) {
 const permits = (entries, space, action) =>
   entries.some((e) => e.space === space && e.actions.includes(action));
 
+/**
+ * The agent an approved application connects as unless the installation names
+ * its own. It only carries the connection: what a connection may do is bounded
+ * by the current wiki role of the person who approved it.
+ */
+export const connectedApp = "00000000-0000-4000-8000-000000000001";
+
 /** Durable agent identity and authority. The runtime, not the wiki, executes runs. */
 export class AgentStore {
   constructor(control, { now = () => Date.now() } = {}) {
@@ -67,6 +75,10 @@ export class AgentStore {
       CREATE TABLE IF NOT EXISTS agent_definitions(id TEXT PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(id), config TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS agent_permissions(agent TEXT NOT NULL REFERENCES agents(id), principal TEXT NOT NULL REFERENCES principals(id), permission TEXT NOT NULL CHECK(permission IN ('invoke','configure','manage-access')), PRIMARY KEY(agent,principal,permission));
       CREATE TABLE IF NOT EXISTS agent_keys(agent TEXT NOT NULL REFERENCES agents(id), kid TEXT NOT NULL, jwk TEXT NOT NULL, authorization TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(agent,kid));
+      CREATE TABLE IF NOT EXISTS agent_installations(
+        agent TEXT NOT NULL, kid TEXT NOT NULL, label TEXT, approved_by TEXT NOT NULL, created INTEGER,
+        PRIMARY KEY(agent,kid), FOREIGN KEY(agent,kid) REFERENCES agent_keys(agent,kid)
+      );
       CREATE TABLE IF NOT EXISTS agent_delegations(id TEXT PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(id), subject TEXT NOT NULL REFERENCES principals(id), scope TEXT NOT NULL, expires INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1);
       CREATE TABLE IF NOT EXISTS agent_runs(id TEXT PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(id), initiator TEXT NOT NULL REFERENCES principals(id), mode TEXT NOT NULL CHECK(mode IN ('delegated','independent')), delegation TEXT REFERENCES agent_delegations(id), definition TEXT NOT NULL REFERENCES agent_definitions(id), scope TEXT NOT NULL, trace_space TEXT NOT NULL REFERENCES spaces(id), expires INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, runtime_key TEXT);
       CREATE TABLE IF NOT EXISTS agent_tokens(hash TEXT PRIMARY KEY, run TEXT NOT NULL REFERENCES agent_runs(id), kid TEXT NOT NULL, audience TEXT NOT NULL, scope TEXT NOT NULL, expires INTEGER NOT NULL);
@@ -79,12 +91,28 @@ export class AgentStore {
       CREATE TABLE IF NOT EXISTS remote_refresh_replays(hash TEXT PRIMARY KEY REFERENCES remote_tokens(hash) ON DELETE CASCADE, response TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS remote_token_expiry ON remote_tokens(expires);
       CREATE INDEX IF NOT EXISTS agent_token_expiry ON agent_tokens(expires);
+      CREATE INDEX IF NOT EXISTS remote_grant_run ON remote_grants(run);
+      CREATE INDEX IF NOT EXISTS agent_run_key ON agent_runs(agent,runtime_key,created);
+      -- Adopt eligible independent installations without changing keys, tokens,
+      -- enrollment fingerprints, run IDs or human grants. Never revive a key
+      -- blocked by a disabled sponsor or a lost invoke permission.
+      INSERT OR IGNORE INTO agent_installations(agent,kid,approved_by)
+      SELECT k.agent,k.kid,p.id FROM agent_keys k
+        JOIN agents a ON a.id=k.agent
+        JOIN principals p ON p.id=json_extract(k.authorization,'$.initiator')
+        JOIN principals ap ON ap.id=a.id
+        WHERE k.active=1 AND p.active=1 AND ap.active=1 AND p.kind='human'
+          AND json_extract(k.authorization,'$.mode')='independent'
+          AND (a.owner=p.id OR EXISTS (SELECT 1 FROM agent_permissions g
+            WHERE g.agent=k.agent AND g.principal=p.id AND g.permission='invoke'))
+          AND NOT EXISTS (SELECT 1 FROM agent_installations i WHERE i.agent=k.agent AND i.kid=k.kid);
     `);
   }
   /** Operator enrollment is a durable, repeatable registration of public material. */
   enrollOperator(spec, owner, role = "reader", mode = "independent") {
     if (
       !spec ||
+      spec.agent === connectedApp ||
       spec.version !== 1 ||
       !/^[a-f0-9-]{36}$/.test(spec.agent) ||
       typeof spec.key !== "string" ||
@@ -211,6 +239,39 @@ export class AgentStore {
       };
     });
   }
+  /**
+   * Create the built-in connection agent the first time a connection needs it.
+   * It owns itself, so no person can configure or share it, and it starts as an
+   * editor so the approving person's role is the only limit. A manager may
+   * lower its role or disable it afterwards; an existing agent is left as is.
+   * Call inside a transaction.
+   */
+  ensureConnectedApp() {
+    if (
+      this.db.prepare("SELECT 1 FROM principals WHERE id=?").get(connectedApp)
+    )
+      return;
+    const definition = randomUUID();
+    this.db
+      .prepare("INSERT INTO principals(id,kind,name) VALUES (?,'agent',?)")
+      .run(connectedApp, "Connected application");
+    this.db
+      .prepare("INSERT INTO agents VALUES (?,?,?)")
+      .run(connectedApp, connectedApp, definition);
+    this.db
+      .prepare("INSERT INTO agent_definitions VALUES (?,?,?,?)")
+      .run(
+        definition,
+        connectedApp,
+        JSON.stringify({ instructions: "", tools: [] }),
+        this.now(),
+      );
+    this.db
+      .prepare("INSERT INTO grants VALUES ('default',?,'editor')")
+      .run(connectedApp);
+    this.record("wiki", "agent:create", connectedApp);
+    this.record("wiki", "grant:editor", connectedApp);
+  }
   principal(id) {
     return (
       this.control
@@ -279,11 +340,16 @@ export class AgentStore {
       );
     return JSON.stringify(value);
   }
-  create(actor, { name, definition }) {
+  create(actor, { name, definition, role = null }) {
     this.human(actor);
     name = text(name);
     const config = this.definition(definition);
     return this.control.transaction(() => {
+      if (role !== null) {
+        this.control.require(actor, "manager");
+        if (!["reader", "editor"].includes(role))
+          throw new WikiError("INVALID_GRANT", "Choose reader or editor.", 400);
+      }
       const id = randomUUID(),
         version = randomUUID();
       this.db
@@ -296,6 +362,12 @@ export class AgentStore {
         .prepare("INSERT INTO agent_definitions VALUES (?,?,?,?)")
         .run(version, id, config, this.now());
       this.record(actor, "agent:create", id);
+      if (role) {
+        this.db
+          .prepare("INSERT INTO grants VALUES ('default',?,?)")
+          .run(id, role);
+        this.record(actor, "grant:" + role, id);
+      }
       return this.get(id);
     });
   }
@@ -348,10 +420,41 @@ export class AgentStore {
       );
     });
   }
-  transfer(actor, agent, owner) {
+  transfer(actor, agent, owner, expectedOwner = null) {
     return this.control.transaction(() => {
-      this.require(actor, agent, "manage-access");
+      this.human(actor);
+      this.control.require(actor, "manager");
+      if (agent === connectedApp) fail();
+      const prior = this.get(agent).owner;
       this.human(owner);
+      if (prior === owner) return;
+      if (expectedOwner && expectedOwner !== prior)
+        throw new WikiError(
+          "OWNER_CHANGED",
+          "Ownership changed. Refresh before transferring.",
+          409,
+        );
+      // Ownership used to imply invoke. Retain it for existing personal
+      // approvals and delegated installations, never as an administrative grant.
+      if (
+        this.db
+          .prepare(
+            `SELECT 1 FROM remote_grants WHERE agent=? AND principal=? AND active=1 AND (expires=0 OR expires>?)
+          UNION ALL SELECT 1 FROM agent_delegations WHERE agent=? AND subject=? AND active=1 AND expires>? LIMIT 1`,
+          )
+          .get(agent, prior, this.now(), agent, prior, this.now())
+      ) {
+        this.db
+          .prepare(
+            "INSERT OR IGNORE INTO agent_permissions VALUES (?,?,'invoke')",
+          )
+          .run(agent, prior);
+        this.record(
+          actor,
+          "agent:permission:invoke:retained",
+          agent + ":" + prior,
+        );
+      }
       this.db.prepare("UPDATE agents SET owner=? WHERE id=?").run(owner, agent);
       this.record(actor, "agent:owner", agent + ":" + owner);
     });
@@ -423,7 +526,12 @@ export class AgentStore {
       this.startRecord(actor, agent, input),
     );
   }
-  startRecord(actor, agent, input, { untilRevoked = false } = {}) {
+  startRecord(
+    actor,
+    agent,
+    input,
+    { untilRevoked = false, runtimeKey = null } = {},
+  ) {
     const entries = scope(input.scope),
       // Only the internal OAuth consent path can create an unbounded run.
       // Zero represents "until revoked" in the existing NOT NULL schema.
@@ -438,9 +546,13 @@ export class AgentStore {
         400,
       );
     {
-      this.human(actor);
-      this.require(actor, agent, "invoke");
       const a = this.get(agent);
+      if (runtimeKey && input.mode === "independent") {
+        if (actor !== agent || untilRevoked) fail();
+      } else {
+        this.human(actor);
+        this.require(actor, agent, "invoke");
+      }
       let d = null;
       if (input.mode === "delegated") {
         d = this.delegation(input.delegation, agent);
@@ -467,7 +579,7 @@ export class AgentStore {
       const id = randomUUID();
       this.db
         .prepare(
-          "INSERT INTO agent_runs(id,agent,initiator,mode,delegation,definition,scope,trace_space,expires,created) VALUES (?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO agent_runs(id,agent,initiator,mode,delegation,definition,scope,trace_space,expires,created,runtime_key) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         )
         .run(
           id,
@@ -480,6 +592,7 @@ export class AgentStore {
           traceSpace,
           expires,
           this.now(),
+          runtimeKey,
         );
       this.record(actor, "agent:start:" + input.mode, id);
       return this.run(id);
@@ -492,15 +605,18 @@ export class AgentStore {
           `SELECT r.* FROM agent_runs r
           JOIN agents a ON a.id=r.agent
           JOIN principals agent ON agent.id=a.id AND agent.active=1
-          JOIN principals initiator ON initiator.id=r.initiator AND initiator.active=1
-          WHERE r.id=? AND r.active=1 AND (r.expires=0 OR r.expires>?)
-          AND (a.owner=r.initiator OR EXISTS (
-            SELECT 1 FROM agent_permissions p
-            WHERE p.agent=r.agent AND p.principal=r.initiator AND p.permission='invoke'
-          ))`,
+          WHERE r.id=? AND r.active=1 AND (r.expires=0 OR r.expires>?)`,
         )
         .get(id, this.now()) || fail();
-    if (r.runtime_key) this.key(r.agent, r.runtime_key);
+    if (
+      r.runtime_key &&
+      this.#keyRecord(r.agent, r.runtime_key).authorization.mode !== r.mode
+    )
+      fail();
+    // Browser grants also use mode=independent, but always have a human
+    // initiator and no runtime key. Keep checking that person's authority.
+    if (!r.runtime_key || r.mode !== "independent")
+      this.require(r.initiator, r.agent, "invoke");
     const d =
       r.mode === "delegated" ? this.delegation(r.delegation, r.agent) : null;
     return { ...r, scope: JSON.parse(r.scope), subject: d?.subject || null };
@@ -538,25 +654,142 @@ export class AgentStore {
       this.record(actor, "agent:stop", id);
     });
   }
-  /** Operator-only bootstrap: public keys never come from a token request. */
-  installKey(agent, kid, jwk, authorization) {
+  connections(agent) {
+    return this.control
+      .prepare(
+        `SELECT k.kid,k.jwk,k.authorization,k.active,i.label,i.approved_by,i.created,
+        (SELECT MAX(r.created) FROM agent_runs r WHERE r.agent=k.agent AND r.runtime_key=k.kid) last_run
+        FROM agent_keys k LEFT JOIN agent_installations i ON k.agent=i.agent AND k.kid=i.kid
+        WHERE k.agent=? ORDER BY i.created DESC,k.kid`,
+      )
+      .all(agent)
+      .map((row) => {
+        const auth = JSON.parse(row.authorization);
+        const fingerprint = createHash("sha256")
+          .update(thumbprintInput(JSON.parse(row.jwk)))
+          .digest("base64url");
+        return {
+          key: row.kid,
+          label: row.label,
+          fingerprint,
+          mode: auth.mode,
+          scope: auth.scope,
+          expires: auth.expires,
+          active: !!row.active,
+          created: row.created,
+          lastRun: row.last_run,
+          approvedBy: row.approved_by,
+        };
+      });
+  }
+  // Enrollment is deliberately separate from the operator bootstrap. Never
+  // replace the account, its role or its definition from an uploaded file.
+  manageConnection(actor, body) {
+    const { action, agent, key, owner, expectedOwner } = body || {};
+    if (typeof agent !== "string" || agent === connectedApp) fail();
+    if (action === "transfer") {
+      if (typeof owner !== "string") fail();
+      this.transfer(actor, agent, owner, expectedOwner);
+      return;
+    }
+    this.control.transaction(() => {
+      this.human(actor);
+      this.control.require(actor, "manager");
+      if (action === "revoke-key") {
+        const current = this.db
+          .prepare("SELECT active FROM agent_keys WHERE agent=? AND kid=?")
+          .get(agent, text(key, 100));
+        if (!current) fail();
+        if (current.active) this.revokeKey(agent, key, actor);
+        return;
+      }
+      if (action !== "connect")
+        throw new WikiError(
+          "INVALID_REQUEST",
+          "Unknown connection action",
+          400,
+        );
+      this.get(agent);
+      const label = text(body.label, 100).trim();
+      const registration = publicRegistration(body.registration, agent);
+      const { key: kid, publicKey, scope: entries, expiresAt } = registration;
+      const expires = expiresAt === null ? null : Date.parse(expiresAt);
+      if (
+        entries[0].actions.some(
+          (action) => !this.hasSpace(agent, "default", action),
+        )
+      )
+        throw new WikiError(
+          "INVALID_SCOPE",
+          "The registration requests more access than the agent’s current role allows.",
+          400,
+        );
+      const prior = this.db
+        .prepare(
+          `SELECT k.*,i.label FROM agent_keys k
+        LEFT JOIN agent_installations i ON i.agent=k.agent AND i.kid=k.kid
+        WHERE k.agent=? AND (k.kid=? OR json_extract(k.jwk,'$.n')=?)`,
+        )
+        .get(agent, kid, publicKey.n);
+      if (prior) {
+        const auth = JSON.parse(prior.authorization);
+        if (
+          prior.active &&
+          prior.kid === kid &&
+          prior.label === label &&
+          JSON.parse(prior.jwk).n === publicKey.n &&
+          auth.mode === "independent" &&
+          auth.expires === expires &&
+          JSON.stringify(auth.scope) === JSON.stringify(entries)
+        )
+          return;
+        throw new WikiError(
+          "KEY_EXISTS",
+          "This key or ID has already been used. Generate a new pair for rotation.",
+          409,
+        );
+      }
+      this.installKey(
+        agent,
+        kid,
+        publicKey,
+        {
+          initiator: agent,
+          mode: "independent",
+          scope: entries,
+          traceSpace: "default",
+          expires,
+        },
+        actor,
+        label,
+      );
+    });
+  }
+  /** Only an operator or a manager can pin a public key. Never trust a token request to register one. */
+  installKey(agent, kid, jwk, authorization, actor = "operator", label = null) {
+    if (agent === connectedApp) fail();
     this.get(agent);
     text(kid, 100);
     const input = this.runtimeAuthorization(agent, authorization);
+    const modulus =
+      typeof jwk?.n === "string" && jwk.n.length <= 1366
+        ? Buffer.from(jwk.n, "base64url")
+        : null;
     if (
       !jwk ||
-      jwk.d ||
-      jwk.k ||
-      jwk.p ||
-      jwk.q ||
-      jwk.oth ||
-      jwk.jku ||
-      jwk.x5u ||
+      Object.keys(jwk).some(
+        (k) => !["kty", "alg", "n", "e", "kid"].includes(k),
+      ) ||
+      (jwk.kid !== undefined && jwk.kid !== kid) ||
       jwk.kty !== "RSA" ||
       jwk.alg !== "RS256" ||
-      typeof jwk.n !== "string" ||
-      Buffer.from(jwk.n, "base64url").length < 256 ||
-      Buffer.from(jwk.n, "base64url").length > 1024 ||
+      !modulus ||
+      modulus.toString("base64url") !== jwk.n ||
+      !(modulus.at(-1) & 1) ||
+      !modulus[0] ||
+      modulus.length < 256 ||
+      (modulus.length === 256 && modulus[0] < 128) ||
+      modulus.length > 1024 ||
       jwk.e !== "AQAB"
     )
       throw new WikiError(
@@ -580,12 +813,24 @@ export class AgentStore {
         JSON.stringify({ kty: "RSA", alg: "RS256", n: jwk.n, e: jwk.e, kid }),
         JSON.stringify(input),
       );
-    this.record("operator", "agent:key", agent + ":" + kid);
+    if (input.mode === "independent")
+      this.db
+        .prepare("INSERT INTO agent_installations VALUES (?,?,?,?,?)")
+        .run(
+          agent,
+          kid,
+          label,
+          actor === "operator" ? input.initiator : actor,
+          this.now(),
+        );
+    this.record(actor, "agent:key", agent + ":" + kid);
   }
   runtimeAuthorization(agent, value) {
     if (!value || !["independent", "delegated"].includes(value.mode)) fail();
-    this.human(value.initiator);
-    this.require(value.initiator, agent, "invoke");
+    if (value.mode === "delegated" || value.initiator !== agent) {
+      this.human(value.initiator);
+      this.require(value.initiator, agent, "invoke");
+    }
     const entries = scope(value.scope);
     const expires =
       value.expires === null && value.mode === "independent"
@@ -615,11 +860,11 @@ export class AgentStore {
       traceSpace: value.traceSpace,
     };
   }
-  revokeKey(agent, kid) {
+  revokeKey(agent, kid, actor = "operator") {
     this.db
       .prepare("UPDATE agent_keys SET active=0 WHERE agent=? AND kid=?")
       .run(agent, kid);
-    this.record("operator", "agent:revoke-key", agent + ":" + kid);
+    this.record(actor, "agent:revoke-key", agent + ":" + kid);
   }
   key(agent, kid) {
     return this.#keyRecord(agent, kid).jwk;
@@ -628,7 +873,8 @@ export class AgentStore {
     const k =
       this.control
         .prepare(
-          `SELECT k.jwk,k.authorization FROM agent_keys k
+          `SELECT k.jwk,k.authorization,i.kid AS independent FROM agent_keys k
+          LEFT JOIN agent_installations i ON i.agent=k.agent AND i.kid=k.kid
           JOIN agents a ON a.id=k.agent
           JOIN principals p ON p.id=a.id AND p.active=1
           WHERE k.agent=? AND k.kid=? AND k.active=1`,
@@ -637,7 +883,8 @@ export class AgentStore {
     const authorization = JSON.parse(k.authorization);
     if (authorization.expires !== null && authorization.expires <= this.now())
       fail();
-    this.require(authorization.initiator, agent, "invoke");
+    if (authorization.mode !== "independent" || !k.independent)
+      this.require(authorization.initiator, agent, "invoke");
     return { jwk: JSON.parse(k.jwk), authorization };
   }
   issue(
@@ -651,7 +898,7 @@ export class AgentStore {
     runLifetimeSeconds = 86400,
   ) {
     return this.control.transaction(() => {
-      this.key(agent, kid);
+      const { authorization } = this.#keyRecord(agent, kid);
       if (
         !Number.isSafeInteger(runLifetimeSeconds) ||
         runLifetimeSeconds < 60 ||
@@ -680,26 +927,29 @@ export class AgentStore {
       let r;
       if (runId) r = this.run(text(runId));
       else {
-        const authorization = JSON.parse(
-          this.db
-            .prepare(
-              "SELECT authorization FROM agent_keys WHERE agent=? AND kid=?",
-            )
-            .get(agent, kid).authorization,
+        const initiator =
+          authorization.mode === "independent"
+            ? agent
+            : authorization.initiator;
+        r = this.startRecord(
+          initiator,
+          agent,
+          {
+            ...authorization,
+            expires: Math.min(
+              authorization.expires ?? Infinity,
+              this.now() + runLifetimeSeconds * 1000,
+            ),
+          },
+          { runtimeKey: kid },
         );
-        r = this.startRecord(authorization.initiator, agent, {
-          ...authorization,
-          expires: Math.min(
-            authorization.expires ?? Infinity,
-            this.now() + runLifetimeSeconds * 1000,
-          ),
-        });
-        this.db
-          .prepare("UPDATE agent_runs SET runtime_key=? WHERE id=?")
-          .run(kid, r.id);
-        r.runtime_key = kid;
       }
-      if (r.agent !== agent || r.runtime_key !== kid) fail();
+      if (
+        r.agent !== agent ||
+        r.runtime_key !== kid ||
+        r.mode !== authorization.mode
+      )
+        fail();
       runId = r.id;
       const entries = requestedScope ? scope(requestedScope) : r.scope;
       for (const entry of entries)
@@ -725,6 +975,9 @@ export class AgentStore {
         access_token: token,
         token_type: "Bearer",
         wiki_run: runId,
+        ...(r.mode === "independent"
+          ? { wiki_run_lifetime: Math.ceil((r.expires - this.now()) / 1000) }
+          : {}),
         expires_in: Math.max(0, Math.floor((expires - this.now()) / 1000)),
       };
     });
