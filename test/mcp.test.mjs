@@ -101,7 +101,7 @@ async function fixture(t) {
   }
   const { origin } = await event("ready");
 
-  function enroll(role = "editor") {
+  function enroll(role = "editor", definitionTools = null) {
     const { publicKey, privateKey } = generateKeyPairSync("rsa", {
       modulusLength: 2048,
     });
@@ -121,14 +121,14 @@ async function fixture(t) {
         scope: [{ space: "default", actions }],
         definition: {
           instructions: "Use the disposable integration wiki.",
-          tools: [
-            "wiki.search",
-            "wiki.read",
-            "wiki.history",
-            "wiki.save",
-            "wiki.edit",
-            "wiki.delete",
-            "wiki.traceSearch",
+          tools: definitionTools || [
+            "wiki_search",
+            "wiki_read",
+            "wiki_history",
+            "wiki_save",
+            "wiki_edit",
+            "wiki_delete",
+            "wiki_traceSearch",
           ],
         },
       },
@@ -155,9 +155,10 @@ async function fixture(t) {
   }
 
   async function connect(t, role = "editor", stdio = false, options = {}) {
-    const { config, filename } = enroll(role);
+    const { definitionTools, ...connectOptions } = options;
+    const { config, filename } = enroll(role, definitionTools);
     if (!stdio) {
-      const connection = await connectAgent(config, options);
+      const connection = await connectAgent(config, connectOptions);
       t.after(() => connection.close());
       return { ...connection, config };
     }
@@ -193,17 +194,19 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
       async (t) => {
         const { client } = await f.connect(t, "editor", stdio);
         const { tools } = await client.listTools();
-        assert.ok(tools.some(({ name }) => name === "wiki.save"));
+        assert.ok(tools.some(({ name }) => name === "wiki_save"));
+        for (const { name } of tools)
+          assert.match(name, /^[a-zA-Z0-9_-]{1,64}$/);
         const search = value(
           await client.callTool({
-            name: "wiki.search",
+            name: "wiki_search",
             arguments: { q: "Hello" },
           }),
         );
         assert.match(JSON.stringify(search), /hello/);
         const article = value(
           await client.callTool({
-            name: "wiki.read",
+            name: "wiki_read",
             arguments: { id: "hello" },
           }),
         );
@@ -250,7 +253,7 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
       assert.equal(
         value(
           await client.callTool({
-            name: "wiki.read",
+            name: "wiki_read",
             arguments: { id: "hello" },
           }),
         ).id,
@@ -263,16 +266,20 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
     const { client, credential } = await f.connect(t, "reader");
     const { tools } = await client.listTools();
     for (const name of [
-      "wiki.save",
-      "wiki.edit",
-      "wiki.delete",
-      "wiki.traceSearch",
+      "wiki_save",
+      "wiki_edit",
+      "wiki_delete",
+      "wiki_traceSearch",
     ])
       assert.ok(!tools.some((tool) => tool.name === name), name);
     const head = git(f.repo, ["rev-parse", "HEAD"]);
     await assert.rejects(
+      client.callTool({ name: "wiki_save", arguments: {} }),
+      { code: -32602, message: /Tool wiki_save not found/ },
+    );
+    await assert.rejects(
       client.callTool({ name: "wiki.save", arguments: {} }),
-      { code: -32602, message: /Tool wiki.save not found/ },
+      { code: -32602, message: /Tool wiki_save not found/ },
     );
     const response = await f.request(
       credential.accessToken,
@@ -306,12 +313,12 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
         ],
       };
       const saved = value(
-        await client.callTool({ name: "wiki.save", arguments: draft }),
+        await client.callTool({ name: "wiki_save", arguments: draft }),
       );
       assert.equal(saved.state, "saved");
       const head = git(f.repo, ["rev-parse", "HEAD"]);
       const retry = value(
-        await client.callTool({ name: "wiki.save", arguments: draft }),
+        await client.callTool({ name: "wiki_save", arguments: draft }),
       );
       assert.equal(retry.state, "already-saved");
       assert.equal(retry.commit, saved.commit);
@@ -325,16 +332,16 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
           { old_text: "Original content.", new_text: "Updated content." },
         ],
       };
-      value(await client.callTool({ name: "wiki.edit", arguments: edit }));
+      value(await client.callTool({ name: "wiki_edit", arguments: edit }));
       const editedHead = git(f.repo, ["rev-parse", "HEAD"]);
       assert.equal(
-        value(await client.callTool({ name: "wiki.edit", arguments: edit }))
+        value(await client.callTool({ name: "wiki_edit", arguments: edit }))
           .state,
         "already-saved",
       );
       assert.equal(git(f.repo, ["rev-parse", "HEAD"]), editedHead);
       const stale = await client.callTool({
-        name: "wiki.save",
+        name: "wiki_save",
         arguments: {
           operation_id: "stale-write",
           updates: [
@@ -372,7 +379,7 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
       );
       value(
         await client.callTool({
-          name: "wiki.read",
+          name: "wiki_read",
           arguments: { id: "hello" },
         }),
       );
@@ -407,7 +414,7 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
           401,
         );
         await assert.rejects(
-          client.callTool({ name: "wiki.read", arguments: { id: "hello" } }),
+          client.callTool({ name: "wiki_read", arguments: { id: "hello" } }),
         );
       }
     },
@@ -434,7 +441,7 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
       }
       value(
         await client.callTool({
-          name: "wiki.read",
+          name: "wiki_read",
           arguments: { id: "hello" },
         }),
       );
@@ -446,7 +453,7 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
     async (t) => {
       const { client, credential, config } = await f.connect(t, "reader");
       const result = await client.callTool({
-        name: "wiki.read",
+        name: "wiki_read",
         arguments: { id: "large" },
       });
       assert.ok(!result.isError);
@@ -483,11 +490,11 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
         const siblingQuery = `${query}-sibling`;
         const siblingStarted = f.event("started", siblingQuery);
         const sibling = client.callTool({
-          name: "wiki.traceSearch",
+          name: "wiki_traceSearch",
           arguments: { q: siblingQuery },
         });
         const request = client.callTool(
-          { name: "wiki.traceSearch", arguments: { q: query } },
+          { name: "wiki_traceSearch", arguments: { q: query } },
           { signal: abort.signal },
         );
         const rejected = assert.rejects(request);
@@ -499,7 +506,7 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
         assert.deepEqual(value(await sibling), { results: [] });
         value(
           await client.callTool({
-            name: "wiki.read",
+            name: "wiki_read",
             arguments: { id: "hello" },
           }),
         );
@@ -518,8 +525,8 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
         `lead too long: ${editorLead.length}`,
       );
       assert.match(editorLead, /Shared long-term memory/i);
-      assert.match(editorLead, /wiki\.edit/);
-      assert.match(editorInstructions, /surgical wiki\.edit/i);
+      assert.match(editorLead, /wiki_edit/);
+      assert.match(editorInstructions, /surgical wiki_edit/i);
       assert.match(editorInstructions, /Trace reads return dialogue/);
 
       const reader = await f.connect(t, "reader", false);
@@ -530,7 +537,7 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
         `lead too long: ${readerLead.length}`,
       );
       assert.doesNotMatch(readerInstructions, /Shared long-term memory/i);
-      assert.doesNotMatch(readerInstructions, /wiki\.edit/);
+      assert.doesNotMatch(readerInstructions, /wiki_edit/);
       assert.doesNotMatch(readerInstructions, /Trace reads return dialogue/);
     },
   );
@@ -545,7 +552,7 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
       const started = f.event("started", query);
       const cancelled = f.event("cancelled", query);
       const request = client.callTool({
-        name: "wiki.traceSearch",
+        name: "wiki_traceSearch",
         arguments: { q: query },
       });
       await started;
@@ -553,6 +560,27 @@ test("MCP integration", { timeout: 90000 }, async (t) => {
       assert.equal(result.isError, true);
       assert.match(JSON.stringify(result.content), /timed out|timeout/i);
       await cancelled;
+    },
+  );
+
+  await t.test(
+    "legacy dotted agent definitions and tools/call names remain compatible",
+    async (t) => {
+      const { client } = await f.connect(t, "editor", false, {
+        definitionTools: ["wiki.search", "wiki.read"],
+      });
+      const { tools } = await client.listTools();
+      assert.deepEqual(tools.map((tool) => tool.name).sort(), [
+        "wiki_read",
+        "wiki_search",
+      ]);
+      const article = value(
+        await client.callTool({
+          name: "wiki.read",
+          arguments: { id: "hello" },
+        }),
+      );
+      assert.equal(article.id, "hello");
     },
   );
 });

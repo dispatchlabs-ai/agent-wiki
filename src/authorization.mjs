@@ -1,3 +1,5 @@
+import { normalizeWikiToolName } from "../public/wiki-tools.js";
+
 /** Current space rights, shared by browser sessions and scoped agent runs. */
 export function permits(role, action) {
   if (action === "read") return ["reader", "editor", "manager"].includes(role);
@@ -19,7 +21,10 @@ export function evidencePath(path) {
   ].some((prefix) => path.startsWith(prefix));
 }
 export function toolAction(name) {
-  if (["wiki.save", "wiki.edit", "wiki.delete"].includes(name)) return "write";
-  if (name.startsWith("wiki.trace") || name === "wiki.file") return "trace";
+  const normalized = normalizeWikiToolName(name);
+  if (["wiki_save", "wiki_edit", "wiki_delete"].includes(normalized))
+    return "write";
+  if (normalized.startsWith("wiki_trace") || normalized === "wiki_file")
+    return "trace";
   return "read";
 }

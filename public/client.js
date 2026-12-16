@@ -70,7 +70,7 @@ export async function registerTools(context, writable, config = {}) {
             }
           },
           annotations: {
-            readOnlyHint: !["wiki.save", "wiki.edit", "wiki.delete"].includes(
+            readOnlyHint: !["wiki_save", "wiki_edit", "wiki_delete"].includes(
               tool.name,
             ),
             untrustedContentHint: true,

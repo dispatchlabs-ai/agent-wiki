@@ -11,7 +11,10 @@ import {
   withProfile,
   writeProfile,
 } from "../src/api-client.mjs";
-import { createWikiTools } from "../public/wiki-tools.js";
+import {
+  createWikiTools,
+  normalizeWikiToolName,
+} from "../public/wiki-tools.js";
 import { publicRegistration } from "../src/agent-registration.mjs";
 import { browserLogin } from "../src/cli-login.mjs";
 import { WikiError } from "../src/errors.mjs";
@@ -57,7 +60,7 @@ New installation: npm run setup:help (Python 3; prints setup steps, changes noth
   trace-lines ID --start N --end N   Read original imported records.
   trace-provenance KEY          List citations for an imported logical event.
   file ASSET                   Inspect captured file metadata and download URL.
-  call wiki.TOOL --file JSON    Full tool parameters through the same HTTP API.
+  call wiki_TOOL --file JSON    Full tool parameters through the same HTTP API.
   catalog | health | contract   Read the article catalog, health, or OpenAPI.
 
 Use --file - to read stdin. Retain the exact input and operation ID for retries.
@@ -327,11 +330,12 @@ try {
         if (command === "call") {
           id();
           const config = await api.request("/api/articles/authoring.json");
+          const target = normalizeWikiToolName(argument);
           const tool = createWikiTools(
             (route, body) => api.request(route, body),
             config.write,
             config,
-          ).find((t) => t.name === argument);
+          ).find((t) => t.name === target);
           if (!tool)
             throw new WikiError(
               "TOOL_UNAVAILABLE",

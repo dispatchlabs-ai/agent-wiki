@@ -329,11 +329,11 @@ test("HTTP & MCP: catalog/topics/questions, resources/read for >1MB payloads, br
       definition: {
         instructions: "Assist",
         tools: [
-          "wiki.search",
-          "wiki.read",
-          "wiki.catalog",
-          "wiki.topics",
-          "wiki.questions",
+          "wiki_search",
+          "wiki_read",
+          "wiki_catalog",
+          "wiki_topics",
+          "wiki_questions",
         ],
       },
     },
@@ -356,7 +356,7 @@ test("HTTP & MCP: catalog/topics/questions, resources/read for >1MB payloads, br
   t.after(() => close());
 
   const topicsOut = JSON.parse(
-    (await client.callTool({ name: "wiki.topics", arguments: {} })).content[0]
+    (await client.callTool({ name: "wiki_topics", arguments: {} })).content[0]
       .text,
   );
   assert.ok(topicsOut.topics.some((x) => x.topic === "Engineering"));
@@ -364,7 +364,7 @@ test("HTTP & MCP: catalog/topics/questions, resources/read for >1MB payloads, br
   const orphansOut = JSON.parse(
     (
       await client.callTool({
-        name: "wiki.catalog",
+        name: "wiki_catalog",
         arguments: { orphans: true },
       })
     ).content[0].text,
@@ -373,7 +373,7 @@ test("HTTP & MCP: catalog/topics/questions, resources/read for >1MB payloads, br
   assert.ok(!orphansOut.articles.some((a) => a.id === "notes"));
 
   const questionsOut = JSON.parse(
-    (await client.callTool({ name: "wiki.questions", arguments: {} }))
+    (await client.callTool({ name: "wiki_questions", arguments: {} }))
       .content[0].text,
   );
   assert.equal(questionsOut.total, 1);
@@ -381,7 +381,7 @@ test("HTTP & MCP: catalog/topics/questions, resources/read for >1MB payloads, br
 
   // Large read returns resource_link AND succeeds via MCP resources/read!
   const largeTool = await client.callTool({
-    name: "wiki.read",
+    name: "wiki_read",
     arguments: { id: "large" },
   });
   const resourceLink = largeTool.content.find(

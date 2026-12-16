@@ -54,7 +54,7 @@ An example `account.json` for an independent writer follows.
   "role": "editor",
   "definition": {
     "instructions": "Maintain approved articles.",
-    "tools": ["wiki.search", "wiki.read", "wiki.history", "wiki.edit"]
+    "tools": ["wiki_search", "wiki_read", "wiki_history", "wiki_edit"]
   }
 }
 ```

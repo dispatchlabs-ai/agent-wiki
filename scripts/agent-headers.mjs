@@ -4,6 +4,7 @@ import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
+import { normalizeWikiToolName } from "../public/wiki-tools.js";
 import { AgentCredential } from "../src/agent-client.mjs";
 
 // One short-lived run per invocation. Codex retains only the returned headers,
@@ -30,14 +31,16 @@ try {
         }),
       );
       const { tools } = await client.listTools();
+      const names = new Set(
+        tools.map((tool) => normalizeWikiToolName(tool.name)),
+      );
       for (const name of [
-        "wiki.search",
-        "wiki.read",
-        "wiki.traceSearch",
-        "wiki.trace",
+        "wiki_search",
+        "wiki_read",
+        "wiki_traceSearch",
+        "wiki_trace",
       ])
-        if (!tools.some((tool) => tool.name === name))
-          throw Error("Missing required Wiki tool");
+        if (!names.has(name)) throw Error("Missing required Wiki tool");
       console.log(
         JSON.stringify({ ok: true, tools: tools.map((tool) => tool.name) }),
       );

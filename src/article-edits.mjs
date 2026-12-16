@@ -238,7 +238,7 @@ const pick = (source, keys) =>
     keys.filter((key) => source[key] !== undefined).map((k) => [k, source[k]]),
   );
 
-/** Converts one wiki.edit request into the shared atomic save draft. */
+/** Converts one wiki_edit request into the shared atomic save draft. */
 export function articleEditDraft(input) {
   return {
     operation_id: input?.operation_id,
@@ -261,7 +261,7 @@ export function articleEditDraft(input) {
   };
 }
 
-/** Converts one wiki.delete request into the shared atomic save draft. */
+/** Converts one wiki_delete request into the shared atomic save draft. */
 export function articleDeleteDraft(input) {
   return {
     operation_id: input?.operation_id,

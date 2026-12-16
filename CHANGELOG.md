@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Use underscore tool names (`wiki_search`, `wiki_read`, `wiki_edit`, etc.) matching `^[a-zA-Z0-9_-]{1,64}$` across MCP, WebMCP, CLI, and API contracts for compatibility with MCP clients that reject dots in tool names. Existing agent definitions storing legacy `wiki.*` tool names, legacy `tools/call` requests (including `Mcp-Name` headers), and `wiki call wiki.*` CLI invocations remain supported without database migration.
+
 ## [0.13.0] - 2026-12-15
 
 ### Performance

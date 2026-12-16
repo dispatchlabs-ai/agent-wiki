@@ -3,31 +3,31 @@ import { toolAction } from "./authorization.mjs";
 import packageInfo from "../package.json" with { type: "json" };
 
 const routes = {
-  "wiki.search": ["get", "/api/articles/search", "search"],
-  "wiki.read": ["get", "/api/articles/{id}/{revision}.json", "read"],
-  "wiki.history": ["get", "/api/articles/{id}/history.json", "history"],
-  "wiki.catalog": ["get", "/api/articles/list.json", "catalog"],
-  "wiki.topics": ["get", "/api/articles/topics.json", "call wiki.topics"],
-  "wiki.questions": [
+  wiki_search: ["get", "/api/articles/search", "search"],
+  wiki_read: ["get", "/api/articles/{id}/{revision}.json", "read"],
+  wiki_history: ["get", "/api/articles/{id}/history.json", "history"],
+  wiki_catalog: ["get", "/api/articles/list.json", "catalog"],
+  wiki_topics: ["get", "/api/articles/topics.json", "call wiki_topics"],
+  wiki_questions: [
     "get",
     "/api/articles/questions.json",
-    "call wiki.questions",
+    "call wiki_questions",
   ],
-  "wiki.save": ["post", "/api/articles/edits", "create, edit, save"],
-  "wiki.edit": ["post", "/api/articles/patches", "patch"],
-  "wiki.delete": ["post", "/api/articles/deletions", "delete"],
-  "wiki.preview": ["post", "/api/articles/preview", "preview"],
-  "wiki.traceSearch": ["get", "/api/traces/search", "trace-search"],
-  "wiki.traces": ["get", "/api/traces/catalog.json", "traces"],
-  "wiki.trace": ["get", "/api/traces/{id}.json", "trace"],
-  "wiki.traceLines": ["get", "/api/traces/{id}/lines.json", "trace-lines"],
-  "wiki.traceSessions": ["get", "/api/traces/sessions.json", "trace-sessions"],
-  "wiki.traceProvenance": [
+  wiki_save: ["post", "/api/articles/edits", "create, edit, save"],
+  wiki_edit: ["post", "/api/articles/patches", "patch"],
+  wiki_delete: ["post", "/api/articles/deletions", "delete"],
+  wiki_preview: ["post", "/api/articles/preview", "preview"],
+  wiki_traceSearch: ["get", "/api/traces/search", "trace-search"],
+  wiki_traces: ["get", "/api/traces/catalog.json", "traces"],
+  wiki_trace: ["get", "/api/traces/{id}.json", "trace"],
+  wiki_traceLines: ["get", "/api/traces/{id}/lines.json", "trace-lines"],
+  wiki_traceSessions: ["get", "/api/traces/sessions.json", "trace-sessions"],
+  wiki_traceProvenance: [
     "get",
     "/api/traces/provenance.json",
     "trace-provenance",
   ],
-  "wiki.file": ["get", "/api/files/{asset}.json", "file"],
+  wiki_file: ["get", "/api/files/{asset}.json", "file"],
 };
 const tools = new Map();
 for (const externalEvidence of [false, true])
@@ -130,7 +130,7 @@ const receipt = {
   additionalProperties: true,
 };
 const responseSchemas = {
-  "wiki.read": {
+  wiki_read: {
     anyOf: [
       page,
       {
@@ -149,20 +149,20 @@ const responseSchemas = {
       },
     ],
   },
-  "wiki.save": receipt,
-  "wiki.edit": receipt,
-  "wiki.delete": receipt,
-  "wiki.preview": {
+  wiki_save: receipt,
+  wiki_edit: receipt,
+  wiki_delete: receipt,
+  wiki_preview: {
     type: "object",
     required: ["html"],
     properties: { html: string },
   },
-  "wiki.history": {
+  wiki_history: {
     type: "object",
     required: ["id", "revisions"],
     properties: { id: string, revisions: { type: "array", items: object } },
   },
-  "wiki.search": {
+  wiki_search: {
     type: "object",
     required: ["total", "articles"],
     properties: {
@@ -442,12 +442,12 @@ export function openAPI() {
       operation.description,
       operation.permission,
       responseSchemas[operation.id] ||
-        (operation.id === "wiki.traces"
+        (operation.id === "wiki_traces"
           ? { oneOf: [object, { type: "array", items: object }] }
           : object),
     );
     spec["x-wiki-interfaces"] = operation.interfaces;
-    if (operation.id === "wiki.read")
+    if (operation.id === "wiki_read")
       spec.description +=
         " HTTP also accepts a 40-hex Git commit in revision; tool inputs accept numbered revisions. Full current reads include backlinks, historical reads preserve their original metadata.";
     if (operation.method === "post") {
@@ -1251,24 +1251,24 @@ function completeContract(paths) {
     }),
     "articles.catalog": array(ref("ArticleMetadata")),
     "articles.authoring": ref("Authoring"),
-    "wiki.history": record({ id: string, revisions: array(ref("Revision")) }),
-    "wiki.traces": {
+    wiki_history: record({ id: string, revisions: array(ref("Revision")) }),
+    wiki_traces: {
       anyOf: [
         array(ref("TraceMetadata")),
         schemaPage("snapshots", ref("TraceMetadata")),
         ref("EvidenceCatalog"),
       ],
     },
-    "wiki.traceSessions": {
+    wiki_traceSessions: {
       anyOf: [schemaPage("sessions"), ref("EvidenceCatalog")],
     },
-    "wiki.traceSearch": {
+    wiki_traceSearch: {
       anyOf: [ref("TraceSearch"), ref("EvidenceSearch")],
     },
-    "wiki.trace": { anyOf: [ref("TracePage"), ref("Conversation")] },
-    "wiki.traceLines": ref("TraceLines"),
-    "wiki.traceProvenance": ref("Provenance"),
-    "wiki.file": ref("Attachment"),
+    wiki_trace: { anyOf: [ref("TracePage"), ref("Conversation")] },
+    wiki_traceLines: ref("TraceLines"),
+    wiki_traceProvenance: ref("Provenance"),
+    wiki_file: ref("Attachment"),
     "identity.read": ref("Identity"),
     "run.read": ref("Run"),
     "run.close": record({ stopped: { const: true } }),
@@ -1754,7 +1754,7 @@ function completeContract(paths) {
               "Required with cookies; when present must equal configured origin.",
               !path.startsWith("/oauth/") &&
                 !id.startsWith("mcp.") &&
-                !id.startsWith("wiki."),
+                !id.startsWith("wiki_"),
             ),
           );
         if (!path.startsWith("/oauth/")) {
@@ -1763,7 +1763,7 @@ function completeContract(paths) {
               header(
                 "X-Wiki-CSRF",
                 "Required with human session, pending MFA or local form cookies. Bearer clients do not send a CSRF token.",
-                !id.startsWith("mcp.") && !id.startsWith("wiki."),
+                !id.startsWith("mcp.") && !id.startsWith("wiki_"),
               ),
             );
         }

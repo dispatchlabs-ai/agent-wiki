@@ -753,19 +753,19 @@ test("HTTP: one approval connects an application, which gets the person's tools 
   );
   t.after(() => mcp.close());
   const tools = (await mcp.listTools()).tools.map((tool) => tool.name);
-  for (const name of ["wiki.search", "wiki.read", "wiki.edit", "wiki.catalog"])
+  for (const name of ["wiki_search", "wiki_read", "wiki_edit", "wiki_catalog"])
     assert.ok(tools.includes(name), `${name} is offered`);
-  assert.ok(!tools.some((name) => name.startsWith("wiki.trace")));
+  assert.ok(!tools.some((name) => name.startsWith("wiki_trace")));
   assert.doesNotMatch(mcp.getInstructions(), /Authenticated agent/);
 
   const home = JSON.parse(
-    (await mcp.callTool({ name: "wiki.read", arguments: { id: "home" } }))
+    (await mcp.callTool({ name: "wiki_read", arguments: { id: "home" } }))
       .content[0].text,
   );
   const saved = JSON.parse(
     (
       await mcp.callTool({
-        name: "wiki.edit",
+        name: "wiki_edit",
         arguments: {
           operation_id: "connected-app-edit",
           id: "home",

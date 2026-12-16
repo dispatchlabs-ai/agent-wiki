@@ -75,15 +75,15 @@ const config = {
   scope: actions.map((action) => "wiki:" + action).join(" "),
 };
 const tools = [
-  "wiki.search",
-  "wiki.read",
-  "wiki.history",
+  "wiki_search",
+  "wiki_read",
+  "wiki_history",
   ...(actions.includes("trace")
-    ? ["wiki.traceSearch", "wiki.traces", "wiki.trace", "wiki.file"]
+    ? ["wiki_traceSearch", "wiki_traces", "wiki_trace", "wiki_file"]
     : []),
-  "wiki.preview",
+  "wiki_preview",
   ...(actions.includes("write")
-    ? ["wiki.save", "wiki.edit", "wiki.delete"]
+    ? ["wiki_save", "wiki_edit", "wiki_delete"]
     : []),
 ];
 const registration = {
