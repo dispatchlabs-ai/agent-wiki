@@ -7,6 +7,8 @@ import { createWikiTools } from "../public/wiki-tools.js";
 // arguments: wiki_search({ query }) instead of { q }. Stay below its limit, with
 // room for a server name longer than "wiki".
 const MAX_LISTING_CHARS = 5800;
+// Pi 1.11.0 shows only the first sentence above this limit, even for a top hit.
+const MAX_SEARCH_DESCRIPTION_CHARS = 600;
 
 // Pi writes this around every tool; only the names, first sentences and
 // arguments are ours to shorten.
@@ -63,3 +65,18 @@ for (const [label, writable, config] of [
       `The tool listing is ${text.length} characters, over ${MAX_LISTING_CHARS}. Shorten first sentences or parameter descriptions; later sentences are not counted.`,
     );
   });
+
+test("Top tool search hits can show full descriptions", () => {
+  for (const externalEvidence of [false, true]) {
+    const tools = createWikiTools(() => Promise.resolve(), true, {
+      externalEvidence,
+    });
+    for (const { name, description } of tools) {
+      const chars = description.trim().length;
+      assert.ok(
+        chars <= MAX_SEARCH_DESCRIPTION_CHARS,
+        `${name} description is ${chars} characters, over Pi's ${MAX_SEARCH_DESCRIPTION_CHARS}-character search limit.`,
+      );
+    }
+  }
+});
