@@ -90,8 +90,7 @@ export const articleEditSchema = {
     summary,
     expected_revision_id: {
       type: "string",
-      description:
-        "Optional for old_text and append edits; required to replace a section.",
+      description: "Required to replace a section.",
     },
     edits: {
       type: "array",

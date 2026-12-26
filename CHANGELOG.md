@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Pi's code mode shows the arguments of every wiki tool again. Its listing had grown past Pi's 6,000-character limit, so agents saw only tool names and guessed `wiki.search({ query })` instead of `q`. Tool descriptions now open with a shorter sentence, and the longer guidance follows it. Wikis that combine imported archives with write access still exceed the limit.
+
 ## [0.13.0] - 2026-12-15
 
 ### Performance
