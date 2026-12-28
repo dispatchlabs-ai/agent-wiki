@@ -36,7 +36,7 @@ import { TraceSearchPool } from "./trace-search-pool.mjs";
 import { createWikiTools } from "../public/wiki-tools.js";
 import { articleDeleteDraft, articleEditDraft } from "./article-edits.mjs";
 import { disclosureOptions } from "./trace-disclosure.mjs";
-import { EvidenceClient } from "./evidence-client.mjs";
+import { EvidenceClient, evidenceFilters } from "./evidence-client.mjs";
 import {
   evidenceCatalog,
   evidenceView,
@@ -1758,8 +1758,7 @@ export function createWiki({
             );
           const q = url.searchParams.get("q") || "";
           const options = {
-            format: url.searchParams.get("format") || "",
-            machine: url.searchParams.get("machine") || "",
+            ...evidenceFilters(url.searchParams),
             offset: Number(url.searchParams.get("offset") || 0),
             limit: Number(url.searchParams.get("limit") || 20),
           };
@@ -1859,7 +1858,10 @@ export function createWiki({
           return send(
             200,
             evidence
-              ? await evidence.search(url.searchParams.get("q") || "", options)
+              ? await evidence.search(url.searchParams.get("q") || "", {
+                  ...options,
+                  ...evidenceFilters(url.searchParams),
+                })
               : await traceSearches.search(
                   traceIndexRoot,
                   url.searchParams.get("q") || "",

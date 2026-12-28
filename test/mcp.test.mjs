@@ -186,6 +186,47 @@ async function fixture(t) {
 test("MCP integration", { timeout: 90000 }, async (t) => {
   const f = await fixture(t);
 
+  await t.test(
+    "stdio bridge: a profile selects and renames tools",
+    async (t) => {
+      const { client } = await f.connect(t, "editor", true, {
+        name: "articles",
+        instructions: "Look articles up here.",
+        tools: { find: "wiki.search", read: "wiki.read" },
+      });
+      assert.equal(client.getServerVersion().name, "articles");
+      assert.equal(client.getInstructions(), "Look articles up here.");
+      const { tools } = await client.listTools();
+      assert.deepEqual(tools.map(({ name }) => name).sort(), ["find", "read"]);
+      assert.ok(
+        !tools.some((tool) => /wiki\.(search|read)\b/.test(tool.description)),
+      );
+      const found = value(
+        await client.callTool({ name: "find", arguments: { q: "Hello" } }),
+      );
+      assert.match(JSON.stringify(found), /hello/);
+      const hidden = await client
+        .callTool({ name: "wiki.save", arguments: {} })
+        .catch((error) => ({ isError: true, error }));
+      assert.equal(hidden.isError, true);
+      await assert.rejects(
+        f.connect(t, "reader", true, {
+          instructions: "x",
+          tools: { save: "wiki.save" },
+        }),
+      );
+      await assert.rejects(
+        f.connect(t, "editor", true, { tools: { find: "wiki.search" } }),
+      );
+      await assert.rejects(
+        f.connect(t, "editor", true, {
+          instructions: "x",
+          tools: { find: "wiki.search", search: "wiki.search" },
+        }),
+      );
+    },
+  );
+
   for (const stdio of [false, true]) {
     const transport = stdio ? "stdio bridge" : "HTTP";
     await t.test(

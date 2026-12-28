@@ -16,9 +16,9 @@ const harnesses = [
   ["claude", "Claude Code"],
 ];
 const hidden = (name, value) => h("input", { type: "hidden", name, value });
-function pageLink({ q, format, machine, offset }) {
+function pageLink(values) {
   const params = new URLSearchParams();
-  for (const [key, value] of Object.entries({ q, format, machine, offset }))
+  for (const [key, value] of Object.entries(values))
     if (value !== "") params.set(key, value);
   return "/traces/?" + params;
 }
@@ -29,7 +29,21 @@ function safeLink(value) {
     ? value
     : "#";
 }
-export function ConversationsCatalog({ q, format, machine, offset, result }) {
+/** @param {{q: string, format: string, machine: string, offset: number, result: any, filters?: Record<string, string>}} props
+ * filters are URL-only filters, carried between pages. */
+export function ConversationsCatalog({
+  q,
+  format,
+  machine,
+  offset,
+  result,
+  filters = {},
+}) {
+  const carried = Object.entries(filters)
+    .filter(([, value]) => value)
+    .map(([name, value]) =>
+      h("input", { key: name, type: "hidden", name, value }),
+    );
   const items = result.items || result.results || [];
   const hasTotal = Number.isSafeInteger(result.total) && result.total >= 0;
   const count = hasTotal ? result.total : items.length;
@@ -63,6 +77,7 @@ export function ConversationsCatalog({ q, format, machine, offset, result }) {
       }),
       hidden("format", format),
       hidden("machine", machine),
+      ...carried,
       h(Button, { variant: "primary", type: "submit" }, "Search"),
     ),
     h(
@@ -86,7 +101,11 @@ export function ConversationsCatalog({ q, format, machine, offset, result }) {
             h(
               "select",
               { name: "format", defaultValue: format },
-              ...harnesses.map(([value, label]) =>
+              // An archive can hold agents this list does not name.
+              ...(harnesses.some(([value]) => value === format)
+                ? harnesses
+                : [...harnesses, [format, format]]
+              ).map(([value, label]) =>
                 h("option", { key: value, value }, label),
               ),
             ),
@@ -101,8 +120,9 @@ export function ConversationsCatalog({ q, format, machine, offset, result }) {
               maxLength: 100,
             }),
           ),
+          ...carried,
           h(Button, { type: "submit" }, "Apply filters"),
-          (q || format || machine) &&
+          (q || format || machine || carried.length > 0) &&
             h(
               "a",
               { className: "catalog-clear", href: "/traces/" },
@@ -151,7 +171,17 @@ export function ConversationsCatalog({ q, format, machine, offset, result }) {
                   ),
                   h("h2", null, h("a", { href: safeLink(t.url) }, t.title)),
                   t.snippet &&
-                    h("p", { className: "catalog-snippet" }, t.snippet),
+                    h(
+                      "p",
+                      { className: "catalog-snippet" },
+                      t.matches?.[0]?.url
+                        ? h(
+                            "a",
+                            { href: safeLink(t.matches[0].url) },
+                            t.snippet,
+                          )
+                        : t.snippet,
+                    ),
                   h(
                     "dl",
                     { className: "catalog-times" },
@@ -171,6 +201,7 @@ export function ConversationsCatalog({ q, format, machine, offset, result }) {
           previous:
             offset > 0
               ? pageLink({
+                  ...filters,
                   q,
                   format,
                   machine,
@@ -178,7 +209,13 @@ export function ConversationsCatalog({ q, format, machine, offset, result }) {
                 })
               : null,
           next: validTraceOffset(result.nextOffset)
-            ? pageLink({ q, format, machine, offset: result.nextOffset })
+            ? pageLink({
+                ...filters,
+                q,
+                format,
+                machine,
+                offset: result.nextOffset,
+              })
             : null,
         }),
       ),

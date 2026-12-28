@@ -191,9 +191,9 @@ function parameters(input, route) {
     };
     props.view = {
       type: "string",
-      enum: ["conversation"],
+      enum: ["conversation", "compact", "full"],
       description:
-        "Required for imported dialogue projection; omit for the original rendered record page",
+        "Imported archives: conversation selects the dialogue projection; omit it for the original rendered record page. External evidence: compact or full, the default.",
     };
   }
   return Object.entries(props).map(([name, schema]) => ({
@@ -1491,7 +1491,12 @@ function completeContract(paths) {
     for (const p of paths[path].get.parameters) {
       p.required = false;
       if (p.name === "format")
-        p.schema = { ...p.schema, enum: ["", "codex", "pi", "claude"] };
+        p.schema = {
+          type: "string",
+          pattern: "^(?:[a-z][a-z0-9-]{0,39})?$",
+          description:
+            "External evidence: any harness the archive holds. Local archives: codex, pi or claude.",
+        };
       if (p.name === "limit")
         p.schema = {
           type: "integer",
