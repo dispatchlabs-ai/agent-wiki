@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- `wiki.traceSearch` and `wiki.traces` accept `project`, `after` and `before` with an external archive, and `wiki.traceSearch` accepts `kind` (`dialogue` or `tool`). `format` now accepts any agent the archive holds, not only Codex, Pi and Claude. The archive applies these filters; one that ignores unknown parameters returns unfiltered results.
+- `wiki.trace` asks an external archive for a compact view: text, roles, times, attachments and command status. Use `view=full` for source lines, snapshots and native details. Archives that do not support `view` still return the full record.
+- A bundled client profile can present selected tools under its own name, such as past sessions as `traces` with `search`, `read` and `list`. See [Present part of the wiki separately](AGENT_ACCESS.md#present-part-of-the-wiki-separately).
+
 ### Fixed
 
 - Pi's code mode shows the arguments of every wiki tool again. Its listing had grown past Pi's 6,000-character limit, so agents saw only tool names and guessed `wiki.search({ query })` instead of `q`. Tool descriptions now open with a shorter sentence, and the longer guidance follows it. Wikis that combine imported archives with write access still exceed the limit.

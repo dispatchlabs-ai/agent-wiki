@@ -20,6 +20,26 @@ For an independent service, give each named agent its own account. Each machine 
 3. Give the manager only `writer.public.json`. In **Add connection**, label the installation, select that file, compare the displayed fingerprint with the one printed by the machine and review the permissions and expiry before approving. The file cannot change the agent's role or definition.
 4. Verify on the machine with `node scripts/agent-mcp.mjs /private/writer.json --check`. To use stdio MCP, launch that command without `--check`. The client signs each token request locally. It renews short-lived tokens on demand.
 
+## Present part of the wiki separately
+
+An agent may use past sessions more readily when they are not among the article tools. Copy its connection profile and add a name, instructions and the tools to show. The new profile can reuse the same key and request a narrower scope.
+
+```json
+{
+  "scope": "wiki:trace",
+  "name": "traces",
+  "instructions": "Past agent sessions. Search here to learn what actually happened.",
+  "tools": {
+    "search": "wiki.traceSearch",
+    "read": "wiki.trace",
+    "list": "wiki.traces",
+    "file": "wiki.file"
+  }
+}
+```
+
+These are the added fields; keep the others from the original profile. `tools` maps each new name to a wiki tool and hides the rest. `instructions` is required with `tools`. It is a presentation choice, not a permission: `scope` and the agent's role still decide what the server allows. The client refuses to start if a named tool is unavailable to the agent.
+
 ## Rotate, transfer or disconnect
 
 Generate a new pair at a fresh filename with the **same agent ID**. Approve the new registration, test it, switch the runtime to the new profile and confirm access. Revoke the old key only after the switch. Revocation also blocks outstanding tokens for that key. A revoked key cannot be reactivated through this flow.

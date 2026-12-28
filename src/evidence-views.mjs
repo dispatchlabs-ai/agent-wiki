@@ -29,6 +29,12 @@ export function evidenceCatalog(params, result) {
         format: params.get("format") || "",
         machine: params.get("machine") || "",
         offset: Number(params.get("offset") || 0),
+        filters: Object.fromEntries(
+          ["project", "after", "before", "kind"].map((name) => [
+            name,
+            params.get(name) || "",
+          ]),
+        ),
         result,
       }),
     ),

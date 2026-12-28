@@ -1,6 +1,28 @@
 import { textWindowOptions } from "./text-window.mjs";
 import { WikiError } from "./errors.mjs";
 
+const validTime = (v) =>
+  !v ||
+  (typeof v === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      v,
+    ) &&
+    Number.isFinite(Date.parse(v)) &&
+    new Date(v.slice(0, 10) + "T00:00:00Z")
+      .toISOString()
+      .startsWith(v.slice(0, 10)));
+
+/** Search and catalog filters shared by HTTP, MCP and web requests.
+ * @param {URLSearchParams} params */
+export function evidenceFilters(params) {
+  return Object.fromEntries(
+    ["format", "machine", "project", "after", "before", "kind"].map((name) => [
+      name,
+      params.get(name) || "",
+    ]),
+  );
+}
+
 // Operator-selected read-only service. No content URL can select an upstream host.
 export class EvidenceClient {
   constructor(base) {
@@ -74,9 +96,17 @@ export class EvidenceClient {
       Number(options.limit ?? 20) < 1 ||
       Number(options.limit ?? 20) > 100 ||
       String(options.machine || "").length > 100 ||
-      !["", "codex", "pi", "claude"].includes(
+      String(options.project || "").length > 300 ||
+      // The archive decides which agents it holds; only the shape is checked.
+      !/^(?:[a-z][a-z0-9-]{0,39})?$/.test(
         options.format || options.harness || "",
-      )
+      ) ||
+      !["", "dialogue", "tool"].includes(options.kind || "") ||
+      !validTime(options.after) ||
+      !validTime(options.before) ||
+      (options.after &&
+        options.before &&
+        Date.parse(options.after) >= Date.parse(options.before))
     )
       throw new WikiError(
         "INVALID_SEARCH",
@@ -128,6 +158,7 @@ export class EvidenceClient {
       offset < 0 ||
       offset > 1000000 ||
       String(query.event || "").length > 300 ||
+      !["full", "compact"].includes(query.view || "full") ||
       Object.keys(query).some(
         (k) =>
           ![
@@ -140,6 +171,7 @@ export class EvidenceClient {
             "attachments",
             "textOffset",
             "textLimit",
+            "view",
           ].includes(k),
       )
     )
@@ -151,16 +183,6 @@ export class EvidenceClient {
     } catch (error) {
       throw new WikiError("INVALID_TRACE_PAGE", error.message);
     }
-    const validTime = (v) =>
-      !v ||
-      (typeof v === "string" &&
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
-          v,
-        ) &&
-        Number.isFinite(Date.parse(v)) &&
-        new Date(v.slice(0, 10) + "T00:00:00Z")
-          .toISOString()
-          .startsWith(v.slice(0, 10)));
     if (
       (query.kind === "analysis" && (query.after || query.before)) ||
       !validTime(query.after) ||
