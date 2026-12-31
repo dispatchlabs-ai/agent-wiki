@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- Prices such as `$5–$10` and `$10 to $20` stay readable alongside inline math like `$2x + 1$`. Single-dollar math now uses [Pandoc's delimiter rules](https://pandoc.org/MANUAL.html#extension-tex_math_dollars). Remove any spaces just inside the delimiters of existing inline formulas. Double-dollar math is unchanged.
 - Pi's code mode shows the arguments of every wiki tool again. Its listing had grown past Pi's 6,000-character limit, so agents saw only tool names and guessed `wiki.search({ query })` instead of `q`. Tool descriptions now open with a shorter sentence, and the longer guidance follows it. Wikis that combine imported archives with write access still exceed the limit.
 
 ## [0.13.0] - 2026-12-15

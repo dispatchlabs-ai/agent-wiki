@@ -4,10 +4,76 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkDirective from "remark-directive";
 
+const dollar = "$".charCodeAt(0);
+const backslash = "\\".charCodeAt(0);
+// Micromark represents tabs and line endings with negative codes.
+const whitespace = (code) => code < 0 || /\s/u.test(String.fromCharCode(code));
+
+// Apply Pandoc's tex_math_dollars boundaries during tokenization so a failed
+// match leaves Markdown (including links between prices) available to parse.
+const singleDollarMath = {
+  previous(code) {
+    // Leave runs of two or more dollars to remark-math.
+    return code !== dollar || this.events.at(-1)[1].type === "characterEscape";
+  },
+  tokenize(effects, ok, nok) {
+    let escaped = false;
+    const context = this;
+    return open;
+
+    function delimiter() {
+      effects.enter("mathTextSequence");
+      effects.consume(dollar);
+      effects.exit("mathTextSequence");
+    }
+
+    function open() {
+      effects.enter("mathText");
+      delimiter();
+      return first;
+    }
+
+    function first(code) {
+      if (code === null || code === dollar || whitespace(code))
+        return nok(code);
+      effects.enter("mathTextData");
+      return content(code);
+    }
+
+    function content(code) {
+      if (code === null) return nok(code);
+      if (code === dollar && !escaped) {
+        if (whitespace(context.previous)) return nok(code);
+        effects.exit("mathTextData");
+        delimiter();
+        effects.exit("mathText");
+        return after;
+      }
+      escaped = code === backslash && !escaped;
+      effects.consume(code);
+      return content;
+    }
+
+    function after(code) {
+      // A dollar followed by a digit can start the next price, as in $5–$10.
+      if (code === dollar || /\p{Nd}/u.test(String.fromCharCode(code)))
+        return nok(code);
+      return ok(code);
+    }
+  },
+};
+
+function remarkSingleDollarMath() {
+  this.data("micromarkExtensions").push({
+    text: { [dollar]: singleDollarMath },
+  });
+}
+
 export const markdownParser = unified()
   .use(remarkParse)
   .use(remarkGfm)
-  .use(remarkMath)
+  .use(remarkMath, { singleDollarTextMath: false })
+  .use(remarkSingleDollarMath)
   .use(remarkDirective);
 export function nodeText(node) {
   if (node.type === "image") return node.alt || "";
