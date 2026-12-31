@@ -376,6 +376,7 @@ function attribution(id, ref, receipts, blob) {
 
 // Store only derived Markdown links and history. Current articles always come
 // from Git. Bump the format when the link parser or history rules change.
+const PROJECTION_VERSION = 2;
 function loadProjection(filename) {
   if (!filename) return null;
   try {
@@ -383,7 +384,8 @@ function loadProjection(filename) {
     const payload = raw.slice(65);
     if (raw.slice(0, 65) !== sha(payload) + "\n") return null;
     const { version, head, links, histories } = JSON.parse(payload);
-    if (version !== 1 || !/^[0-9a-f]{40}$/.test(head)) return null;
+    if (version !== PROJECTION_VERSION || !/^[0-9a-f]{40}$/.test(head))
+      return null;
     return { head, links: new Map(links), histories: new Map(histories) };
   } catch {
     // A missing, torn or obsolete projection is disposable.
@@ -596,7 +598,7 @@ export class GitWiki {
       const temp = this.projection + "." + randomUUID();
       try {
         const payload = JSON.stringify({
-          version: 1,
+          version: PROJECTION_VERSION,
           head,
           links: [...linkCache],
           histories: [...histories],

@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 import { sections } from "./markdown-structure.mjs";
 import { references } from "./wiki.mjs";
 
-const SCHEMA = "markdown-sections-v5";
+const SCHEMA = "markdown-sections-v6";
 export class WikiSearch {
   #results = new Map();
   #resultBytes = 0;
